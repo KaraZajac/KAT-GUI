@@ -1,0 +1,766 @@
+//! The radio KAT-GUI listens with. It is found, opened, tuned and closed on a thread of its own, so the
+//! interface never waits for it; what it hears is put on one time line ([`Air`]).
+//!
+//! It only receives. kat-radio is built without its feature `transmit`, so this program holds no code that
+//! could send anything.
+
+use crate::playback::Playback;
+use eframe::egui::Context;
+use kat_core::capture::{BurstIq, OnAir, RfModulation};
+use kat_core::radio::pipeline::IQ_GUARD_S;
+use kat_core::recording::LiveRecording;
+use kat_core::spectrum::{LiveSpectrum, Row};
+use kat_radio::devices::{discover, kind_name, Discovery, FoundRadio, RadioKind};
+use kat_radio::recorder::{recording_file_name, RecordingStatus, RecordingSummary};
+use kat_radio::rx::{lo_for, Samples, Tap};
+use kat_radio::{RadioDevice, RadioEvent};
+use serde::{Deserialize, Serialize};
+use std::collections::VecDeque;
+use std::path::PathBuf;
+use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+/// Rows of spectrum kept (a minute of a HackRF), and the most steps of frequency in one.
+pub const ROWS: usize = 3_600;
+const BINS: usize = 2_048;
+/// About this many rows a second.
+const ROWS_A_SECOND: f64 = 60.0;
+/// Bursts whose raw samples are kept, for a look up close.
+const CLOSE: usize = 24;
+
+/// Which path of the receiver is read: 2-FSK remotes come over FM, on-off keyed ones over AM.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum Demodulation {
+    #[default]
+    Auto,
+    Am,
+    Fm,
+}
+
+impl Demodulation {
+    pub const ALL: [(Demodulation, &'static str); 3] = [(Demodulation::Auto, "Auto"), (Demodulation::Am, "AM"), (Demodulation::Fm, "FM")];
+
+    fn only(self) -> Option<RfModulation> {
+        match self {
+            Demodulation::Auto => None,
+            Demodulation::Am => Some(RfModulation::AM),
+            Demodulation::Fm => Some(RfModulation::FM),
+        }
+    }
+}
+
+/// How the radio is set, remembered from one run to the next.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Tuning {
+    pub frequency: u32,
+    /// A HackRF's LNA gain (0 to 40 dB in steps of 8), its amplifier, and its VGA gain (0 to 62 dB), which
+    /// is also the one gain of the other radios.
+    pub lna: u32,
+    pub vga: u32,
+    pub amp: bool,
+    pub demodulation: Demodulation,
+    /// A Flipper's receive preset (doctor-firmware); empty: its firmware's own.
+    pub preset: String,
+}
+
+impl Default for Tuning {
+    fn default() -> Self {
+        Self { frequency: 433_920_000, lna: 24, vga: 20, amp: false, demodulation: Demodulation::Auto, preset: String::new() }
+    }
+}
+
+/// Something to listen with.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Choice {
+    Radio(FoundRadio),
+    /// An IQ recording played as if a radio heard it (`--play`).
+    Playback(PathBuf),
+}
+
+impl Choice {
+    pub fn name(&self) -> String {
+        match self {
+            Choice::Radio(r) => format!("{} {}", kind_name(r.kind), r.identity()),
+            Choice::Playback(p) => p.file_name().map_or_else(|| p.display().to_string(), |n| n.to_string_lossy().into_owned()),
+        }
+    }
+
+    pub fn kind(&self) -> Option<RadioKind> {
+        match self {
+            Choice::Radio(r) => Some(r.kind),
+            Choice::Playback(_) => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum State {
+    #[default]
+    Off,
+    Starting,
+    On,
+    Stopping,
+}
+
+/// Where a row of spectrum lies in time and in the band.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct RowAt {
+    pub start_us: u64,
+    pub end_us: u64,
+    pub centre_hz: u32,
+    pub level_db: f32,
+    pub clipped: f32,
+}
+
+/// The last minute of spectrum, and what stands out of it.
+pub struct Rows {
+    pub bins: usize,
+    pub rate: u32,
+    /// [`ROWS`] rows of `bins` levels ([`Rows::level`]), row `n` in place `n % ROWS`.
+    data: Vec<u8>,
+    at: Vec<RowAt>,
+    /// Rows there have ever been.
+    pub count: u64,
+    /// By frequency, in dB: just now, the most since [`Rows::forget_peaks`], and with nothing on the air.
+    pub now: Vec<f32>,
+    pub peak: Vec<f32>,
+    pub floor: Vec<f32>,
+}
+
+/// A press is reported well within this time of its end (µs).
+const LATE_US: u64 = 1_500_000;
+/// The levels a byte stands for: 0 is the lowest, and each step this many dB.
+const LOWEST_DB: f32 = -140.0;
+const STEP_DB: f32 = 0.6;
+
+impl Rows {
+    fn new(bins: usize, rate: u32) -> Self {
+        let none = || vec![LOWEST_DB; bins];
+        Self { bins, rate, data: vec![0; ROWS * bins], at: vec![RowAt::default(); ROWS], count: 0, now: none(), peak: none(), floor: none() }
+    }
+
+    /// The level a byte of [`Rows::row`] stands for.
+    pub fn level(byte: u8) -> f32 {
+        LOWEST_DB + f32::from(byte) * STEP_DB
+    }
+
+    /// The numbers of the rows still kept.
+    pub fn kept(&self) -> std::ops::Range<u64> {
+        self.count.saturating_sub(ROWS as u64)..self.count
+    }
+
+    pub fn row(&self, n: u64) -> (&RowAt, &[u8]) {
+        let i = (n % ROWS as u64) as usize;
+        (&self.at[i], &self.data[i * self.bins..(i + 1) * self.bins])
+    }
+
+    pub fn forget_peaks(&mut self) {
+        self.peak.fill(LOWEST_DB);
+    }
+
+    /// The noise in the middle of the band, in dB: half the frequencies are below it.
+    pub fn quiet_db(&self) -> f32 {
+        let mut v = self.floor.clone();
+        let k = v.len() / 2;
+        *v.select_nth_unstable_by(k, f32::total_cmp).1
+    }
+
+    fn push(&mut self, at: RowAt, db: &[f32]) {
+        let fresh = self.count == 0 || self.row(self.count - 1).0.centre_hz != at.centre_hz;
+        if fresh {
+            self.now.copy_from_slice(db);
+            self.floor.copy_from_slice(db);
+            self.forget_peaks();
+        }
+        let i = (self.count % ROWS as u64) as usize;
+        self.at[i] = at;
+        for (k, (&v, cell)) in db.iter().zip(&mut self.data[i * self.bins..(i + 1) * self.bins]).enumerate() {
+            *cell = ((v - LOWEST_DB) / STEP_DB).round().clamp(0.0, 255.0) as u8;
+            // Up at once, down slowly, so that a short press can be seen.
+            self.now[k] = v.max(self.now[k] + (v - self.now[k]) * 0.12);
+            self.peak[k] = self.peak[k].max(v);
+            // What is there nearly always: it falls soon and rises over many seconds.
+            self.floor[k] += (v - self.floor[k]) * if v < self.floor[k] { 0.08 } else { 0.002 };
+        }
+        self.count += 1;
+    }
+}
+
+/// The raw samples of a burst, for a look up close.
+#[derive(Clone)]
+pub struct Close {
+    /// Its place among the bursts of the recording.
+    pub burst: usize,
+    pub iq: Arc<BurstIq>,
+    /// Where they begin on the time line (µs).
+    pub start_us: f64,
+}
+
+/// Everything heard since the start, or since it was cleared. The time line goes on when the radio is
+/// stopped and started again.
+pub struct Air {
+    pub live: LiveRecording,
+    /// How far the time line reaches (µs), and when that was.
+    pub now_us: u64,
+    pub now_at: Instant,
+    pub rows: Option<Rows>,
+    /// The frequency the samples were tuned to.
+    pub tuned_hz: Option<u32>,
+    pub close: VecDeque<Close>,
+    /// The receive sessions, and where each starts on the time line.
+    sessions: Vec<(u64, u64)>,
+}
+
+impl Air {
+    fn new(frequency: u32) -> Self {
+        Self { live: LiveRecording::new("Live", frequency), now_us: 0, now_at: Instant::now(), rows: None, tuned_hz: None, close: VecDeque::new(), sessions: Vec::new() }
+    }
+
+    /// Where receive session `id` starts on the time line; a new one starts now.
+    fn base(&mut self, id: u64) -> u64 {
+        if let Some((_, base)) = self.sessions.iter().rev().find(|s| s.0 == id) {
+            return *base;
+        }
+        self.sessions.push((id, self.now_us));
+        self.now_us
+    }
+
+    /// The same for a radio that sends no samples. Its clock is what it heard, added up: it falls behind with
+    /// every pulse that is lost, and says nothing before the first. But what it reports has just ended.
+    fn base_by_ear(&mut self, o: OnAir) -> u64 {
+        self.tick();
+        let known = self.sessions.iter().rev().find(|s| s.0 == o.session).map(|s| s.1);
+        if let Some(base) = known.filter(|base| (base + o.end_us).abs_diff(self.now_us) < LATE_US) {
+            return base;
+        }
+        let base = self.now_us.saturating_sub(o.end_us);
+        self.sessions.push((o.session, base));
+        base
+    }
+
+    fn reach(&mut self, us: u64) {
+        if us > self.now_us {
+            (self.now_us, self.now_at) = (us, Instant::now());
+        }
+    }
+
+    /// Time goes on without samples too.
+    fn tick(&mut self) {
+        self.reach(self.now_us + self.now_at.elapsed().as_micros() as u64);
+    }
+
+    fn add_rows(&mut self, s: &Samples, bins: usize, step: usize, rows: Vec<Row>) {
+        self.tuned_hz = Some(s.target_hz);
+        let base = self.base(s.session);
+        let us = |at: u64| base + (at as f64 / f64::from(s.sample_rate) * 1e6) as u64;
+        if self.rows.as_ref().is_none_or(|r| (r.bins, r.rate) != (bins, s.sample_rate)) {
+            self.rows = Some(Rows::new(bins, s.sample_rate));
+        }
+        if let Some(kept) = &mut self.rows {
+            for r in rows {
+                let at = RowAt { start_us: us(r.at), end_us: us(r.at + step as u64), centre_hz: s.centre_hz, level_db: r.level_db, clipped: r.clipped };
+                kept.push(at, &r.db);
+            }
+        }
+        self.reach(us(s.at + (s.bytes.len() / s.format.bytes_per_sample()) as u64));
+    }
+}
+
+/// What the interface sees of the radio.
+pub struct Shared {
+    pub state: State,
+    /// What there is to listen with; None while it is looked for the first time.
+    pub found: Option<Vec<Choice>>,
+    pub looking: bool,
+    /// Why a kind of radio cannot be used.
+    pub problems: Vec<String>,
+    /// For the user: what went wrong, and what is worth knowing.
+    pub trouble: Vec<String>,
+    pub notice: Option<String>,
+    /// The radio gives raw samples: a spectrum, and a recording.
+    pub samples: bool,
+    pub recording: Option<RecordingStatus>,
+    /// Recordings that are finished, to be opened.
+    pub recorded: Vec<PathBuf>,
+    pub air: Air,
+    demodulation: Demodulation,
+    /// Receiving ended on its own.
+    ended: bool,
+    /// How often radios have been looked for.
+    searches: u32,
+}
+
+enum Command {
+    Find,
+    Start(Choice, Tuning),
+    Stop,
+    Tune(Tuning),
+    Record(PathBuf),
+    EndRecording,
+}
+
+/// What to listen with besides the radios on USB, and how they are looked for.
+#[derive(Clone)]
+pub struct How {
+    /// An IQ recording to offer beside the radios, and how fast it is played (1: as it was recorded).
+    pub play: Option<PathBuf>,
+    pub speed: f64,
+    pub discover: fn() -> Discovery,
+}
+
+impl Default for How {
+    fn default() -> Self {
+        Self { play: None, speed: 1.0, discover: || discover(&RadioKind::ALL, None) }
+    }
+}
+
+/// The interface's side of the radio.
+pub struct Radio {
+    shared: Arc<Mutex<Shared>>,
+    commands: Option<Sender<Command>>,
+    control: Option<JoinHandle<()>>,
+    pub tuning: Tuning,
+    /// Which of the found ones to use, and its name: it is chosen again when it is found again.
+    pub chosen: usize,
+    pub wanted: String,
+    searches: u32,
+    playback: Option<PathBuf>,
+    /// The recording is to be played as soon as it is on the list.
+    play: bool,
+}
+
+fn lock(shared: &Mutex<Shared>) -> MutexGuard<'_, Shared> {
+    shared.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+impl Radio {
+    /// `wanted`: the name of the radio used last.
+    pub fn new(ctx: &Context, tuning: Tuning, wanted: String, how: How) -> Self {
+        let shared = Arc::new(Mutex::new(Shared {
+            state: State::Off,
+            found: None,
+            looking: false,
+            problems: Vec::new(),
+            trouble: Vec::new(),
+            notice: None,
+            samples: true,
+            recording: None,
+            recorded: Vec::new(),
+            air: Air::new(tuning.frequency),
+            demodulation: tuning.demodulation,
+            ended: false,
+            searches: 0,
+        }));
+        let (commands, inbox) = channel();
+        let (theirs, ctx, playback) = (shared.clone(), ctx.clone(), how.play);
+        let (find, speed) = (how.discover, how.speed);
+        let control = std::thread::Builder::new().name("radio".into()).spawn(move || control(&inbox, &theirs, &ctx, find, speed)).ok();
+        Self { shared, commands: Some(commands), control, tuning, chosen: 0, wanted, searches: 0, play: playback.is_some(), playback }
+    }
+
+    pub fn shared(&self) -> MutexGuard<'_, Shared> {
+        lock(&self.shared)
+    }
+
+    fn send(&self, c: Command) {
+        if let Some(to) = &self.commands {
+            let _ = to.send(c);
+        }
+    }
+
+    /// Look for the radios that are plugged in.
+    pub fn find(&self) {
+        let mut s = self.shared();
+        if s.looking || s.state != State::Off {
+            return;
+        }
+        s.looking = true;
+        if let Some(p) = &self.playback {
+            s.found.get_or_insert_with(|| vec![Choice::Playback(p.clone())]);
+        }
+        drop(s);
+        self.send(Command::Find);
+    }
+
+    /// Use the radio `i` of the found ones.
+    pub fn choose(&mut self, i: usize) {
+        self.chosen = i;
+        let name = self.shared().found.as_ref().and_then(|f| f.get(i).map(Choice::name));
+        self.wanted = name.unwrap_or_default();
+    }
+
+    /// Once radios have been looked for: the one used last, if it is there.
+    pub fn settle(&mut self) {
+        let (searches, place) = {
+            let s = self.shared();
+            (s.searches, s.found.as_ref().and_then(|f| f.iter().position(|c| c.name() == self.wanted)))
+        };
+        if searches != self.searches {
+            self.searches = searches;
+            self.chosen = place.unwrap_or(0);
+            if std::mem::take(&mut self.play) {
+                let at = self.shared().found.iter().flatten().position(|c| matches!(c, Choice::Playback(_)));
+                self.chosen = at.unwrap_or(0);
+                self.toggle();
+            }
+        }
+    }
+
+    /// What there is to listen with, as it is chosen.
+    pub fn choice(&self) -> Option<Choice> {
+        self.shared().found.as_ref().and_then(|f| f.get(self.chosen).cloned())
+    }
+
+    /// The frequency that is listened to, or will be.
+    pub fn frequency(&self) -> u32 {
+        let played = matches!(self.choice(), Some(Choice::Playback(_)));
+        let s = self.shared();
+        s.air.tuned_hz.filter(|_| played || s.state == State::On).unwrap_or(self.tuning.frequency)
+    }
+
+    /// Start receiving, or stop.
+    pub fn toggle(&mut self) {
+        let state = self.shared().state;
+        match state {
+            State::On => {
+                self.shared().state = State::Stopping;
+                self.send(Command::Stop);
+            }
+            State::Off => {
+                if let Some(choice) = self.choice() {
+                    self.wanted = choice.name();
+                    self.shared().state = State::Starting;
+                    self.send(Command::Start(choice, self.tuning.clone()));
+                }
+            }
+            State::Starting | State::Stopping => {}
+        }
+    }
+
+    /// The tuning was changed: a radio that is on follows.
+    pub fn tuned(&self) {
+        let mut s = self.shared();
+        s.demodulation = self.tuning.demodulation;
+        let on = s.state != State::Off;
+        drop(s);
+        if on {
+            self.send(Command::Tune(self.tuning.clone()));
+        }
+    }
+
+    pub fn record(&self, path: PathBuf) {
+        self.send(Command::Record(path));
+    }
+
+    pub fn end_recording(&self) {
+        self.send(Command::EndRecording);
+    }
+
+    /// Forget what was heard.
+    pub fn clear(&self) {
+        let mut s = self.shared();
+        let sessions = std::mem::take(&mut s.air.sessions);
+        s.air = Air::new(self.tuning.frequency);
+        // The session that is running goes on from here.
+        if let Some((id, _)) = sessions.last().filter(|_| s.state != State::Off) {
+            s.air.sessions.push((*id, 0));
+        }
+    }
+}
+
+impl Drop for Radio {
+    /// The radio is stopped and closed before the program ends.
+    fn drop(&mut self) {
+        self.commands = None;
+        if let Some(c) = self.control.take() {
+            let _ = c.join();
+        }
+    }
+}
+
+/// What is receiving.
+enum Source {
+    Radio(RadioDevice),
+    Playback(Playback),
+}
+
+struct Run {
+    source: Source,
+    worker: Option<JoinHandle<()>>,
+}
+
+fn control(inbox: &Receiver<Command>, shared: &Arc<Mutex<Shared>>, ctx: &Context, discover: fn() -> Discovery, speed: f64) {
+    let mut run: Option<Run> = None;
+    loop {
+        // While a radio is on, the size of its recording and the time go on.
+        let command = if run.is_some() { inbox.recv_timeout(Duration::from_millis(100)) } else { inbox.recv().map_err(|_| RecvTimeoutError::Disconnected) };
+        match command {
+            Ok(Command::Find) => find(shared, discover),
+            Ok(Command::Start(choice, tuning)) => {
+                end(run.take(), shared);
+                match begin(&choice, &tuning, shared, ctx, speed) {
+                    Ok(r) => {
+                        run = Some(r);
+                        lock(shared).state = State::On;
+                    }
+                    Err(e) => {
+                        let mut s = lock(shared);
+                        s.trouble.push(format!("{} did not start. {e:#}", choice.name()));
+                        s.state = State::Off;
+                    }
+                }
+            }
+            Ok(Command::Stop) => {
+                end(run.take(), shared);
+                lock(shared).state = State::Off;
+            }
+            Ok(Command::Tune(t)) => {
+                if let Some(Err(e)) = run.as_mut().map(|r| r.source.tune(&t, false)) {
+                    lock(shared).trouble.push(format!("The radio could not be set. {e:#}"));
+                }
+            }
+            Ok(Command::Record(path)) => {
+                if let Some(Run { source: Source::Radio(r), .. }) = &mut run {
+                    if let Err(e) = start_recording(r, path) {
+                        lock(shared).trouble.push(format!("The recording did not start. {e:#}"));
+                    }
+                }
+            }
+            Ok(Command::EndRecording) => {
+                if let Some(Run { source: Source::Radio(r), .. }) = &mut run {
+                    let done = r.stop_recording();
+                    recorded(done, shared);
+                }
+            }
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => {
+                end(run.take(), shared);
+                return;
+            }
+        }
+        let over = match &mut run {
+            None => false,
+            Some(Run { source: Source::Playback(p), .. }) => p.is_over(),
+            Some(Run { source: Source::Radio(r), .. }) => {
+                let done = r.take_ended_recording();
+                recorded(done, shared);
+                let status = r.recording_status();
+                let mut s = lock(shared);
+                s.recording = status;
+                if !s.samples {
+                    s.air.tick();
+                }
+                std::mem::take(&mut s.ended)
+            }
+        };
+        if over {
+            end(run.take(), shared);
+            lock(shared).state = State::Off;
+        }
+        ctx.request_repaint();
+    }
+}
+
+fn find(shared: &Mutex<Shared>, discover: fn() -> Discovery) {
+    let found = discover();
+    let mut s = lock(shared);
+    let mut all: Vec<Choice> = found.radios.into_iter().map(Choice::Radio).collect();
+    all.extend(s.found.take().into_iter().flatten().filter(|c| matches!(c, Choice::Playback(_))));
+    s.found = Some(all);
+    s.problems = found.problems;
+    s.looking = false;
+    s.searches += 1;
+}
+
+fn begin(choice: &Choice, tuning: &Tuning, shared: &Arc<Mutex<Shared>>, ctx: &Context, speed: f64) -> anyhow::Result<Run> {
+    let (events, inbox) = channel();
+    let mut source = match choice {
+        Choice::Radio(found) => {
+            let preset = Some(tuning.preset.trim()).filter(|p| !p.is_empty());
+            let device = RadioDevice::new(found, events, preset, false);
+            Source::Radio(device.ok_or_else(|| anyhow::anyhow!("This KAT-GUI was built without HackRF support."))?)
+        }
+        Choice::Playback(path) => Source::Playback(Playback::new(path, events, speed)?),
+    };
+    {
+        let mut s = lock(shared);
+        s.samples = match &source {
+            Source::Radio(r) => r.supports_recording(),
+            Source::Playback(_) => true,
+        };
+        (s.ended, s.notice) = (false, None);
+    }
+    let (theirs, their_ctx) = (shared.clone(), ctx.clone());
+    let worker = std::thread::Builder::new().name("decoders".into()).spawn(move || hear(&inbox, &theirs, &their_ctx))?;
+    let tap = tap(shared.clone(), ctx.clone());
+    source.tune(tuning, true)?;
+    match &mut source {
+        Source::Radio(r) => {
+            r.set_tap(Some(tap));
+            r.start_receiving(tuning.frequency)?;
+        }
+        Source::Playback(p) => p.start(tap)?,
+    }
+    // The time line goes on from where it stood, however long the radio was off.
+    lock(shared).air.now_at = Instant::now();
+    Ok(Run { source, worker: Some(worker) })
+}
+
+/// Stop and close what is receiving, and wait until everything it heard is on the time line.
+fn end(run: Option<Run>, shared: &Mutex<Shared>) {
+    let Some(mut run) = run else { return };
+    if let Source::Radio(r) = &mut run.source {
+        if let Err(e) = r.stop_receiving() {
+            lock(shared).trouble.push(format!("The radio did not stop cleanly. {e:#}"));
+        }
+        recorded(r.take_ended_recording(), shared);
+    }
+    drop(run.source);
+    if let Some(w) = run.worker.take() {
+        let _ = w.join();
+    }
+    lock(shared).recording = None;
+}
+
+fn recorded(done: Option<RecordingSummary>, shared: &Mutex<Shared>) {
+    let Some(done) = done else { return };
+    let mut s = lock(shared);
+    s.recording = None;
+    if let Some(e) = done.error {
+        s.trouble.push(format!("The recording {} is not complete: {e}", done.path.display()));
+    } else if done.dropped_buffers > 0 {
+        s.trouble.push(format!("The disk was too slow: the recording {} has {} gaps", done.path.display(), done.dropped_buffers));
+    }
+    if done.bytes > 0 {
+        s.recorded.push(done.path);
+    }
+}
+
+/// Record into the folder `into`, under a name that says how the samples were taken.
+fn start_recording(r: &mut RadioDevice, into: PathBuf) -> anyhow::Result<()> {
+    let (rate, target) = (r.sample_rate(), r.rx_frequency());
+    let name = recording_file_name(lo_for(target, rate), rate, target, r.iq_format());
+    r.start_recording(kat_core::export::unique_path(&into.join(name)))
+}
+
+impl Source {
+    /// Set the radio as `t` says; `first`: it is not receiving yet.
+    fn tune(&mut self, t: &Tuning, first: bool) -> anyhow::Result<()> {
+        let Source::Radio(r) = self else { return Ok(()) };
+        r.set_lna_gain(t.lna)?;
+        r.set_vga_gain(t.vga)?;
+        r.set_amp_enable(t.amp)?;
+        if first {
+            return Ok(());
+        }
+        if let RadioDevice::Flipper(f) = r {
+            let preset = Some(t.preset.trim().to_string()).filter(|p| !p.is_empty());
+            if f.preset() != preset.as_deref() {
+                f.set_preset(preset)?;
+            }
+        }
+        if r.rx_frequency() != t.frequency {
+            r.set_frequency(t.frequency)?;
+        }
+        Ok(())
+    }
+}
+
+/// Turns the samples on their way in into rows of spectrum.
+fn tap(shared: Arc<Mutex<Shared>>, ctx: Context) -> Tap {
+    let mut spectrum: Option<(u32, usize, LiveSpectrum)> = None;
+    Box::new(move |s: &Samples| {
+        if spectrum.as_ref().is_none_or(|x| x.0 != s.sample_rate) {
+            // As fine as the time for a row allows: eight transforms fill one.
+            let fits = f64::from(s.sample_rate) / ROWS_A_SECOND / 8.0;
+            let bins = BINS.min(1 << (fits.log2().floor() as u32).clamp(6, 16));
+            spectrum = Some((s.sample_rate, bins, LiveSpectrum::new(s.sample_rate, bins, ROWS_A_SECOND, s.centre_hz != s.target_hz)));
+        }
+        let Some((_, bins, live)) = &mut spectrum else { return };
+        let rows = live.push(s.bytes, s.format, s.at);
+        lock(&shared).air.add_rows(s, *bins, live.step(), rows);
+        ctx.request_repaint();
+    })
+}
+
+/// Reads what the radio hears, until it is closed.
+fn hear(inbox: &Receiver<RadioEvent>, shared: &Mutex<Shared>, ctx: &Context) {
+    for event in inbox {
+        let mut s = lock(shared);
+        match event {
+            RadioEvent::SignalCaptured(c) => {
+                let s = &mut *s;
+                let iq = c.iq.clone();
+                let base = match c.on_air {
+                    None => s.air.now_us,
+                    Some(o) if s.samples => s.air.base(o.session),
+                    Some(o) => s.air.base_by_ear(o),
+                };
+                // The pipeline keeps a little of what was before the burst, and after it.
+                let start_us = c.on_air.map_or(0.0, |o| (o.start_us as f64 - IQ_GUARD_S * 1e6).max(0.0)) + base as f64;
+                if let Some(burst) = s.air.live.hear(c, base, s.demodulation.only()) {
+                    if let Some(iq) = iq {
+                        s.air.close.push_back(Close { burst, iq, start_us });
+                        if s.air.close.len() > CLOSE {
+                            s.air.close.pop_front();
+                        }
+                    }
+                }
+            }
+            RadioEvent::Error(e) => {
+                s.trouble.push(format!("Receiving stopped. {e}"));
+                s.ended = true;
+            }
+            RadioEvent::Notice(text) => s.notice = Some(text),
+        }
+        drop(s);
+        ctx.request_repaint();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kat_core::capture::{Capture, StoredLevelDuration};
+
+    /// A Flipper reports pulses on a clock of its own, and sends no samples to set it by.
+    #[test]
+    fn presses_of_a_radio_without_samples_are_where_they_were_heard() {
+        let none = || Discovery { radios: Vec::new(), problems: Vec::new() };
+        let ctx = Context::default();
+        let radio = Radio::new(&ctx, Tuning::default(), String::new(), How { discover: none, ..How::default() });
+        let heard = |now_us: u64, session: u64, end_us: u64| {
+            {
+                let mut s = radio.shared();
+                s.samples = false;
+                (s.air.now_us, s.air.now_at) = (now_us, Instant::now());
+            }
+            // 40 ms of pulses, then the pause that ended them.
+            let mut pairs = [StoredLevelDuration { level: true, duration_us: 500 }, StoredLevelDuration { level: false, duration_us: 500 }].repeat(40);
+            pairs.push(StoredLevelDuration { level: false, duration_us: 100_000 });
+            let mut c = Capture::from_pairs_with_rf(0, 433_920_000, pairs, Some(RfModulation::AM));
+            let start_us = end_us - 140_000;
+            c.on_air = Some(OnAir { session, start_us, end_us, signal_us: start_us });
+            let (to, inbox) = channel();
+            to.send(RadioEvent::SignalCaptured(c)).unwrap();
+            drop(to);
+            hear(&inbox, &radio.shared, &ctx);
+            let s = radio.shared();
+            let b = s.air.live.recording().bursts.last().unwrap().clone();
+            assert!(s.air.now_us < now_us + 100_000, "time goes on by itself");
+            (b.start_us, b.end_us)
+        };
+        let near = |(start, end): (u64, u64), at: u64| start.abs_diff(at) < 60_000 && (39_000..=40_000).contains(&(end - start));
+        // The first press, 6.4 s after the start by the Flipper's clock and 7 s by ours.
+        assert!(near(heard(7_000_000, 1, 6_400_000), 6_860_000));
+        // On the same clock from there on, though this one is reported 0.3 s late.
+        assert!(near(heard(10_300_000, 1, 9_400_000), 9_860_000));
+        // Pulses were lost: its clock has fallen 5 s behind.
+        assert!(near(heard(20_000_000, 1, 14_100_000), 19_860_000));
+        // Stopped and started again.
+        assert!(near(heard(30_000_000, 2, 1_000_000), 29_860_000));
+    }
+}

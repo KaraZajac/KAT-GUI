@@ -2,13 +2,13 @@
 //! notes in lanes, a range to measure, and every press in a list.
 
 use crate::doc::{Doc, Spectrum};
-use crate::lanes::{self, cell, NAMES, RULER};
+use crate::lanes::{self, NAMES, RULER};
 use crate::notes::Mark;
 use crate::theme::{self, body as text, bold, facts, mono, mono_bold, warning, Flavour, Palette};
-use crate::time::{length, seconds, ticks, View};
+use crate::time::{length, seconds, View};
 use crate::{capture, wave};
 use eframe::egui::{self, Align2, Button, CentralPanel, CursorIcon, Margin, Panel, Pos2, Rect, RichText, ScrollArea, Sense, Stroke, StrokeKind, Ui};
-use kat_core::recording::{IqInfo, IqSettings, Kind, Recording};
+use kat_core::recording::{IqSettings, Kind, Recording};
 
 const BURSTS: f32 = 42.0;
 const REMOTE: f32 = 46.0;
@@ -147,7 +147,7 @@ fn lanes(ui: &mut Ui, doc: &mut Doc, p: &Palette, flavour: Flavour) -> bool {
     let inside = |r: Rect| Rect::from_x_y_ranges(body.x_range(), r.y_range());
     if let Kind::Iq(info) = &doc.rec.clone().kind {
         let area = inside(picture).shrink2(egui::vec2(0.0, 1.0));
-        frequencies(&painter, p, info, area);
+        lanes::frequencies(&painter, p, &lanes::band(info.centre_hz, info.sample_rate), area);
         match doc.picture(ui.ctx(), flavour).map(|t| t.id()) {
             Some(id) => {
                 draw.image(id, area, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), egui::Color32::WHITE);
@@ -166,18 +166,9 @@ fn lanes(ui: &mut Ui, doc: &mut Doc, p: &Palette, flavour: Flavour) -> bool {
             loudness(&draw, &painter, p, &s.level_db, inside(r).shrink2(egui::vec2(0.0, 5.0)));
         }
     }
-    for b in &doc.rec.bursts {
-        let (a, z) = (view.x(b.start_us as f64, body), view.x(b.end_us as f64, body));
-        let r = Rect::from_x_y_ranges(a..=z.max(a + 5.0), bursts.top() + 11.0..=bursts.bottom() - 11.0);
-        if b.frame.is_some() {
-            draw.rect_filled(r, 2.0, p.mauve);
-        } else {
-            draw.rect(r, 2.0, p.base, Stroke::new(1.5, p.peach), StrokeKind::Inside);
-        }
-    }
-
+    lanes::bursts(&draw, p, &doc.rec, &view, body, bursts);
     if let (Kind::Iq(info), Some(at)) = (&doc.rec.kind, response.hover_pos().filter(|at| picture.y_range().contains(at.y) && !response.dragged())) {
-        let hz = frequency_at(info, inside(picture), at.y);
+        let hz = lanes::frequency_at(&lanes::band(info.centre_hz, info.sample_rate), inside(picture), at.y);
         lanes::pointed(&draw, p, at + egui::vec2(12.0, 12.0), body, format!("{:.3} MHz at {}", hz / 1e6, seconds(view.time(at.x, body))));
     }
 
@@ -195,36 +186,9 @@ fn lanes(ui: &mut Ui, doc: &mut Doc, p: &Palette, flavour: Flavour) -> bool {
     for ((protocol, number, presses), r) in shown.iter().zip(&rows) {
         let who = number.clone().unwrap_or_else(|| protocol.clone());
         painter.text(Pos2::new(rect.left() + 16.0, r.center().y), Align2::LEFT_CENTER, who, mono_bold(13.0), p.text);
-        // The button with its counter, or whichever of the two there is room for.
-        let chips: Vec<(Rect, [String; 3])> = presses
-            .iter()
-            .enumerate()
-            .map(|(n, &i)| {
-                let x = view.x(doc.rec.presses[i].start_us as f64, body);
-                let end = presses.get(n + 1).map_or(body.right(), |&k| view.x(doc.rec.presses[k].start_us as f64, body));
-                let chip = Rect::from_x_y_ranges(x..=(end - 4.0).min(x + 128.0).min(body.right()).max(x + 3.0), r.top() + 7.0..=r.bottom() - 7.0);
-                let f = doc.rec.press_frame(i);
-                let (button, counter) = (f.map(|f| f.button_label()).unwrap_or_default(), f.and_then(|f| f.counter()));
-                let short = counter.clone().unwrap_or_else(|| (i + 1).to_string());
-                (chip, [format!("{button} {}", counter.unwrap_or_default()).trim().to_string(), button, short])
-            })
-            .collect();
-        let font = bold(12.0);
-        let wording = lanes::wording(&draw, &font, 8.0, &chips);
-        for (&i, (chip, words)) in presses.iter().zip(&chips) {
-            let on = at_head == Some(i);
-            let click = ui.interact(*chip, ui.scope_id().with(("press", i)), Sense::click()).on_hover_text(format!("{}\nDouble-click to see it in Capture", words[0]));
-            click.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Go to press {}: {}", i + 1, words[1])));
-            if lanes::fits(&draw, &font, 8.0, *chip, &words[wording]) {
-                draw.rect_filled(*chip, 6.0, p.base);
-                cell(&draw, p, *chip, if on || click.hovered() { p.mauve } else { p.surface2 }, &words[wording], font.clone());
-            } else {
-                draw.rect_filled(*chip, 2.0, if on { p.mauve } else { p.surface2 });
-            }
-            closer |= click.double_clicked();
-            if click.clicked() {
-                go = Some(i);
-            }
+        if let Some(pick) = lanes::presses(ui, &draw, p, &doc.rec, presses, &view, body, *r, at_head) {
+            go = Some(pick.press);
+            closer |= pick.twice;
         }
     }
     let mut order: Vec<usize> = (0..doc.notes.marks.len()).collect();
@@ -255,46 +219,9 @@ fn lanes(ui: &mut Ui, doc: &mut Doc, p: &Palette, flavour: Flavour) -> bool {
     closer
 }
 
-/// The band an IQ recording holds, as a stretch of Hz.
-fn band(info: &IqInfo) -> View {
-    let rate = f64::from(info.sample_rate);
-    View { start: f64::from(info.centre_hz) - rate / 2.0, width: rate }
-}
-
-/// Where `hz` is drawn in the spectrum's lane, and back: the band runs up it.
-fn height_of(info: &IqInfo, lane: Rect, hz: f64) -> f32 {
-    let band = band(info);
-    lane.bottom() - ((hz - band.start) / band.width) as f32 * lane.height()
-}
-
-fn frequency_at(info: &IqInfo, lane: Rect, y: f32) -> f64 {
-    let band = band(info);
-    band.start + f64::from((lane.bottom() - y) / lane.height().max(1.0)) * band.width
-}
-
-/// The spectrum's frequencies in MHz, marked at round steps beside it.
-fn frequencies(painter: &egui::Painter, p: &Palette, info: &IqInfo, lane: Rect) {
-    let (marks, step) = ticks(&band(info), ((lane.height() / 44.0) as usize).max(2));
-    let decimals = if step >= 1e6 { 0 } else if step >= 1e5 { 1 } else if step >= 1e4 { 2 } else { 3 };
-    for hz in marks {
-        let y = height_of(info, lane, hz);
-        if y - lane.top() < 9.0 || lane.bottom() - y < 9.0 {
-            continue;
-        }
-        painter.hline(lane.left() - 6.0..=lane.left(), y, Stroke::new(1.0, p.surface2));
-        // The lane's name stands at its top.
-        if y - lane.top() < 38.0 {
-            continue;
-        }
-        painter.text(Pos2::new(lane.left() - 10.0, y), Align2::RIGHT_CENTER, format!("{:.decimals$}", hz / 1e6), mono(11.0), p.subtext);
-    }
-}
-
 fn loudness(draw: &egui::Painter, beside: &egui::Painter, p: &Palette, db: &[f32], area: Rect) {
     let (low, high) = db.iter().fold((f32::MAX, f32::MIN), |(a, b), &v| (a.min(v), b.max(v)));
-    for (y, v) in [(area.top() + 5.0, high), (area.bottom() - 5.0, low)] {
-        beside.text(Pos2::new(area.left() - 10.0, y), Align2::RIGHT_CENTER, format!("{v:.0}"), mono(11.0), p.subtext);
-    }
+    lanes::between(beside, p, area, low, high);
     let points: Vec<Pos2> = db
         .iter()
         .enumerate()
@@ -476,16 +403,6 @@ fn side(ui: &mut Ui, doc: &mut Doc, p: &Palette) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kat_core::radio::dsp::IqFormat;
-
-    #[test]
-    fn the_band_runs_up_the_lane() {
-        let info = IqInfo { format: IqFormat::Cs16, centre_hz: 434_250_000, sample_rate: 250_000, samples: 1, centre_stated: true, rate_stated: true };
-        let lane = Rect::from_min_max(Pos2::new(132.0, 136.0), Pos2::new(1148.0, 336.0));
-        for (y, hz) in [(136.0, 434_375_000.0), (236.0, 434_250_000.0), (336.0, 434_125_000.0)] {
-            assert!((frequency_at(&info, lane, y) - hz).abs() < 1.0 && (height_of(&info, lane, hz) - y).abs() < 0.01);
-        }
-    }
 
     #[test]
     fn settings_as_people_type_them() {

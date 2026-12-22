@@ -2,7 +2,8 @@
 
 use crate::theme::{body, bold, mono, mono_bold, Palette};
 use crate::time::{place, ticks, View};
-use eframe::egui::{Align2, Color32, FontId, Painter, Pos2, Rect, RichText, Stroke, StrokeKind, Ui};
+use eframe::egui::{Align2, Color32, FontId, Painter, Pos2, Rect, RichText, Role, Sense, Stroke, StrokeKind, Ui, WidgetInfo};
+use kat_core::recording::Recording;
 
 /// The width of the lanes' names.
 pub const NAMES: f32 = 132.0;
@@ -81,5 +82,134 @@ pub fn at_the_end(ui: &mut Ui, p: &Palette, text: &str) {
     let text = RichText::new(text).font(mono(13.0)).color(p.subtext);
     if ui.available_size_before_wrap().x > 150.0 {
         ui.with_layout(eframe::egui::Layout::right_to_left(eframe::egui::Align::Center), |ui| ui.label(text));
+    }
+}
+
+/// The bursts in their lane: filled when something was read in them, outlined when nothing was.
+pub fn bursts(draw: &Painter, p: &Palette, rec: &Recording, view: &View, body: Rect, lane: Rect) {
+    let from = rec.bursts.partition_point(|b| (b.end_us as f64) < view.start - 1e6);
+    for b in rec.bursts[from..].iter().take_while(|b| (b.start_us as f64) < view.end() + 1e6) {
+        let (a, z) = (view.x(b.start_us as f64, body), view.x(b.end_us as f64, body));
+        let r = Rect::from_x_y_ranges(a..=z.max(a + 5.0), lane.top() + 11.0..=lane.bottom() - 11.0);
+        if b.frame.is_some() {
+            draw.rect_filled(r, 2.0, p.mauve);
+        } else {
+            draw.rect(r, 2.0, p.base, Stroke::new(1.5, p.peach), StrokeKind::Inside);
+        }
+    }
+}
+
+/// A press that was clicked, and whether twice.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Pick {
+    pub press: usize,
+    pub twice: bool,
+}
+
+/// One remote's presses as boxes in its lane: each with its button and counter, or whichever of the two
+/// there is room for. `on` is the chosen one.
+#[allow(clippy::too_many_arguments)]
+pub fn presses(ui: &Ui, draw: &Painter, p: &Palette, rec: &Recording, presses: &[usize], view: &View, body: Rect, lane: Rect, on: Option<usize>) -> Option<Pick> {
+    let chips: Vec<(usize, Rect, [String; 3])> = presses
+        .iter()
+        .enumerate()
+        .filter_map(|(n, &i)| {
+            let x = view.x(rec.presses[i].start_us as f64, body);
+            let next = presses.get(n + 1).map_or(f32::MAX, |&k| view.x(rec.presses[k].start_us as f64, body));
+            // A box may stand for what came before the time on screen, or reach beyond it.
+            let end = (next - 4.0).min(x + 128.0).max(x + 3.0);
+            if end < body.left() || x > body.right() {
+                return None;
+            }
+            let chip = Rect::from_x_y_ranges(x..=end.min(body.right()).max(x + 3.0), lane.top() + 7.0..=lane.bottom() - 7.0);
+            let f = rec.press_frame(i);
+            let (button, counter) = (f.map(|f| f.button_label()).unwrap_or_default(), f.and_then(|f| f.counter()));
+            let short = counter.clone().unwrap_or_else(|| (i + 1).to_string());
+            Some((i, chip, [format!("{button} {}", counter.unwrap_or_default()).trim().to_string(), button, short]))
+        })
+        .collect();
+    let font = bold(12.0);
+    let sizes: Vec<(Rect, [String; 3])> = chips.iter().map(|c| (c.1, c.2.clone())).collect();
+    let wording = wording(draw, &font, 8.0, &sizes);
+    let mut out = None;
+    for (i, chip, words) in chips {
+        let click = ui.interact(chip.intersect(body), ui.scope_id().with(("press", i)), Sense::click());
+        let click = click.on_hover_text(format!("{}\nDouble-click to see it in Capture", words[0]));
+        click.widget_info(|| WidgetInfo::labeled(Role::Button, true, format!("Go to press {}: {}", i + 1, words[1])));
+        if fits(draw, &font, 8.0, chip, &words[wording]) {
+            draw.rect_filled(chip, 6.0, p.base);
+            cell(draw, p, chip, if on == Some(i) || click.hovered() { p.mauve } else { p.surface2 }, &words[wording], font.clone());
+        } else {
+            draw.rect_filled(chip, 2.0, if on == Some(i) { p.mauve } else { p.surface2 });
+        }
+        if click.clicked() {
+            out = Some(Pick { press: i, twice: click.double_clicked() });
+        }
+    }
+    out
+}
+
+/// A band of frequencies (Hz) `rate` wide around `centre_hz`.
+pub fn band(centre_hz: u32, rate: u32) -> View {
+    let width = f64::from(rate);
+    View { start: f64::from(centre_hz) - width / 2.0, width }
+}
+
+/// Where `hz` is drawn in a lane whose height is `band`, and back.
+pub fn height_of(band: &View, lane: Rect, hz: f64) -> f32 {
+    lane.bottom() - ((hz - band.start) / band.width) as f32 * lane.height()
+}
+
+pub fn frequency_at(band: &View, lane: Rect, y: f32) -> f64 {
+    band.start + f64::from((lane.bottom() - y) / lane.height().max(1.0)) * band.width
+}
+
+/// A width in the band: "250 kHz", "2 MHz".
+pub fn width(hz: f64) -> String {
+    if hz >= 1e6 { format!("{} MHz", hz / 1e6) } else { format!("{} kHz", hz / 1e3) }
+}
+
+/// A frequency in MHz, as exact as a scale with steps of `step` Hz needs.
+pub fn mhz(hz: f64, step: f64) -> String {
+    let decimals = if step >= 1e6 { 0 } else if step >= 1e5 { 1 } else if step >= 1e4 { 2 } else { 3 };
+    format!("{:.decimals$}", hz / 1e6)
+}
+
+/// A spectrum's frequencies in MHz, marked at round steps beside its lane.
+pub fn frequencies(painter: &Painter, p: &Palette, band: &View, lane: Rect) {
+    let (marks, step) = ticks(band, ((lane.height() / 44.0) as usize).max(2));
+    for hz in marks {
+        let y = height_of(band, lane, hz);
+        if y - lane.top() < 9.0 || lane.bottom() - y < 9.0 {
+            continue;
+        }
+        painter.hline(lane.left() - 6.0..=lane.left(), y, Stroke::new(1.0, p.surface2));
+        // The lane's name stands at its top.
+        if y - lane.top() < 38.0 {
+            continue;
+        }
+        painter.text(Pos2::new(lane.left() - 10.0, y), Align2::RIGHT_CENTER, mhz(hz, step), mono(11.0), p.subtext);
+    }
+}
+
+/// The scale of a lane of levels: its highest and its lowest value.
+pub fn between(painter: &Painter, p: &Palette, area: Rect, low: f32, high: f32) {
+    for (y, v) in [(area.top() + 5.0, high), (area.bottom() - 5.0, low)] {
+        painter.text(Pos2::new(area.left() - 10.0, y), Align2::RIGHT_CENTER, format!("{v:.0}"), mono(11.0), p.subtext);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_band_runs_up_its_lane() {
+        let band = band(434_250_000, 250_000);
+        let lane = Rect::from_min_max(Pos2::new(132.0, 136.0), Pos2::new(1148.0, 336.0));
+        for (y, hz) in [(136.0, 434_375_000.0), (236.0, 434_250_000.0), (336.0, 434_125_000.0)] {
+            assert!((frequency_at(&band, lane, y) - hz).abs() < 1.0 && (height_of(&band, lane, hz) - y).abs() < 0.01);
+        }
+        assert_eq!((mhz(433_920_000.0, 500_000.0), mhz(434_250_000.0, 50_000.0), mhz(434_250_000.0, 5_000.0)), ("433.9".into(), "434.25".into(), "434.250".into()));
     }
 }

@@ -6,13 +6,19 @@
 mod app;
 mod capture;
 mod doc;
+mod fall;
 mod lanes;
+mod live;
 mod notes;
+mod playback;
+mod radio;
+mod receiver;
 mod session;
 #[cfg(test)]
 mod tests;
 mod theme;
 mod time;
+mod waterfall;
 mod wave;
 
 use eframe::egui;
@@ -21,13 +27,35 @@ use std::path::PathBuf;
 const HELP: &str = "KAT-GUI, the desktop interface of KAT
 
 Usage: kat-gui [RECORDING]...
+       kat-gui --play RECORDING
 
-Opens Flipper .sub files and IQ recordings (.cs8, .cu8, .cf32, .C8, .C16).";
+Opens Flipper .sub files and IQ recordings (.cs8, .cu8, .cf32, .C8, .C16).
+Without one it starts with the radio: a HackRF, an RTL-SDR, a Flipper Zero, or
+what SoapySDR drives. It only receives.
+
+--play offers an IQ recording beside the radios, and plays it as if one heard it.";
+
+/// Where recordings of the radio go: a folder KAT among the user's documents.
+fn recordings() -> Option<PathBuf> {
+    dirs::document_dir().or_else(dirs::home_dir).map(|d| d.join("KAT"))
+}
 
 fn main() -> eframe::Result {
-    let mut files = Vec::new();
-    for arg in std::env::args_os().skip(1) {
+    // SoapySDR radios are read by a second copy of this program (kat-radio's module soapy).
+    if std::env::args_os().nth(1).is_some_and(|a| a == kat_radio::SOAPY_HELPER_FLAG) {
+        std::process::exit(kat_radio::soapy_helper_main(std::env::args_os().skip(2).map(|a| a.to_string_lossy().into_owned())));
+    }
+    let mut start = app::Start { dir: notes::data_dir(), recordings: recordings(), ..Default::default() };
+    let mut args = std::env::args_os().skip(1);
+    while let Some(arg) = args.next() {
         match arg.to_str() {
+            Some("--play") => match args.next() {
+                Some(file) => start.radio.play = Some(PathBuf::from(file)),
+                None => {
+                    eprintln!("kat-gui: --play needs a recording");
+                    std::process::exit(2);
+                }
+            },
             Some("-h" | "--help") => {
                 println!("{HELP}");
                 return Ok(());
@@ -36,7 +64,7 @@ fn main() -> eframe::Result {
                 println!("kat-gui {}", env!("CARGO_PKG_VERSION"));
                 return Ok(());
             }
-            _ => files.push(PathBuf::from(arg)),
+            _ => start.files.push(PathBuf::from(arg)),
         }
     }
     let window = egui::ViewportBuilder::default()
@@ -49,5 +77,5 @@ fn main() -> eframe::Result {
         .with_clamp_size_to_monitor_size(true)
         .with_drag_and_drop(true);
     let options = eframe::NativeOptions { viewport: window, ..Default::default() };
-    eframe::run_native("KAT-GUI", options, Box::new(move |cc| Ok(Box::new(app::App::new(&cc.egui_ctx, &files)))))
+    eframe::run_native("KAT-GUI", options, Box::new(move |cc| Ok(Box::new(app::App::new(&cc.egui_ctx, start)))))
 }

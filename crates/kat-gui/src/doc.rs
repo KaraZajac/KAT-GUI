@@ -106,7 +106,9 @@ impl Doc {
             Kind::Iq(info) => {
                 let (tx, rx) = channel();
                 let (path, info, stop) = (rec.path.clone(), info.clone(), stop.clone());
-                std::thread::spawn(move || drop(tx.send(spectrogram(&path, &info, COLUMNS, BINS, &stop))));
+                // Tuned beside the remote, so that the receiver's spike is not on it.
+                let spike = rec.frequency != info.centre_hz;
+                std::thread::spawn(move || drop(tx.send(spectrogram(&path, &info, COLUMNS, BINS, spike, &stop))));
                 Spectrum::Working(rx)
             }
             _ => Spectrum::None,
@@ -215,8 +217,14 @@ impl Doc {
             return Ok(());
         }
         self.changed = None;
-        let Some(dir) = dir else { return Ok(()) };
+        // Notes are kept under the recording's checksum, which one without a file has not.
+        let Some(dir) = dir.filter(|_| !self.is_live()) else { return Ok(()) };
         self.notes.save(dir, &self.id).map_err(|e| format!("The notes could not be saved: {e}"))
+    }
+
+    /// It is what a radio heard, and not in a file yet.
+    pub fn is_live(&self) -> bool {
+        self.rec.path.as_os_str().is_empty()
     }
 
     pub fn unsaved(&self) -> bool {

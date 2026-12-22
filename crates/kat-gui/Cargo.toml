@@ -9,15 +9,28 @@ publish = false
 
 [dependencies]
 # KAT's signal core, shared with KAT and KAT Mobile: decoders, receive pipeline, file formats, analysis.
-kat-core = { git = "https://github.com/KaraZajac/kat-core", tag = "v1.0.0" }
+kat-core = { git = "https://github.com/KaraZajac/kat-core", tag = "v1.1.0" }
+# KAT's radios, from the same repository and at the same version. Without the feature `transmit`: this
+# program holds no code that could send anything.
+kat-radio = { git = "https://github.com/KaraZajac/kat-core", tag = "v1.1.0", default-features = false }
 eframe = { version = "0.38", default-features = false, features = ["accesskit", "clipboard", "glow", "links", "wayland", "x11"] }
 # The system's own "open file" dialog.
 rfd = "0.18"
+anyhow = "1.0"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 # Notes are kept per recording, under the hash of its contents.
 sha2 = "0.10"
 dirs = "5.0"
+
+[features]
+default = ["hackrf", "gpl-tuners"]
+# HackRF support, which needs the system's libhackrf to build.
+hackrf = ["kat-radio/hackrf"]
+# RTL-SDR dongles with an E4000, FC0012, FC0013 or FC2580 tuner. Their drivers are GPL-2.0-or-later, so a
+# KAT-GUI built with them (the default) is distributed under the GPL.
+gpl-tuners = ["kat-radio/gpl-tuners"]
 
 [dev-dependencies]
 # Runs the interface without a window: clicks, and pictures of the screens.

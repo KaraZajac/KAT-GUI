@@ -1,0 +1,490 @@
+//! The receiver's panel beside the live screens, and how those screens look at what is heard.
+
+use crate::fall::{Fall, Look};
+use crate::radio::{Air, Choice, Close, Demodulation, Radio, State, Tuning};
+use crate::theme::{body, bold, mono, mono_bold, primary, tag, warning, Flavour, Palette};
+use crate::time::View;
+use eframe::egui::{self, Align2, Button, ComboBox, Margin, Pos2, Rect, RichText, Sense, Slider, Stroke, Ui};
+use kat_core::capture::{BurstIq, RfModulation};
+use kat_core::radio::dsp::IqFormat;
+use kat_core::radio::iq_file::parse_frequency_arg;
+use kat_core::recording::Recording;
+use kat_core::spectrum::{trace, Trace};
+use kat_radio::devices::RadioKind;
+use std::path::PathBuf;
+
+/// Where remotes are found most.
+const FREQUENCIES: [u32; 6] = [315_000_000, 390_000_000, 433_920_000, 434_420_000, 868_350_000, 915_000_000];
+/// The receive presets doctor-firmware's Flipper takes, and what they are for.
+const PRESETS: [(&str, &str); 9] = [
+    ("AM650", "on-off keyed, wide"),
+    ("AM270", "on-off keyed"),
+    ("FM238", "2-FSK, 2.4 kHz"),
+    ("FM476", "Kia, Hyundai, Suzuki"),
+    ("F4", "Ford, Jaguar Land Rover, Honda V2"),
+    ("F3", "PSA, Hörmann"),
+    ("F2", "Mazda"),
+    ("Honda1", "Honda"),
+    ("FM20K", "Mercedes"),
+];
+/// How much of a burst is drawn up close (µs).
+pub const CLOSE_US: f64 = 8_000.0;
+/// The stretches of time the screens can show, in seconds.
+pub const WINDOWS: [f64; 5] = [5.0, 10.0, 20.0, 30.0, 60.0];
+
+/// How the live screens look at what is heard.
+pub struct Sight {
+    /// The time on screen (s) and its newest end on the time line (µs), which runs along smoothly while the
+    /// samples come in lumps.
+    pub window: f64,
+    head: f64,
+    /// The chosen press; None: the latest.
+    pub chosen: Option<usize>,
+    pub fall: Fall,
+    pub brightness: f32,
+    pub contrast: f32,
+    /// The waterfall: how far into the band it is zoomed, around which frequency, and which lines are
+    /// drawn above it (now, the most, the noise).
+    pub zoom: f64,
+    pub middle: f64,
+    pub lines: [bool; 3],
+    /// The frequency as it is being typed.
+    typed: Option<String>,
+    /// Bursts followed up close, by their place in the recording.
+    close: Vec<(usize, Option<Followed>)>,
+}
+
+/// A burst's carrier over time.
+pub struct Followed {
+    pub trace: Trace,
+    /// Where its first value lies on the time line, and where the drawing begins (µs).
+    pub start_us: f64,
+    pub from: f64,
+    pub path: RfModulation,
+}
+
+impl Sight {
+    pub fn new(window: f64, brightness: f32, contrast: f32) -> Self {
+        Self {
+            window,
+            head: 0.0,
+            chosen: None,
+            fall: Fall::default(),
+            brightness,
+            contrast,
+            zoom: 1.0,
+            middle: 0.0,
+            lines: [true; 3],
+            typed: None,
+            close: Vec::new(),
+        }
+    }
+
+    /// What was heard has been cleared.
+    pub fn forget(&mut self) {
+        (self.chosen, self.head) = (None, 0.0);
+        self.close.clear();
+    }
+
+    /// The time on screen.
+    pub fn time(&mut self, air: &Air, on: bool, passed: f64) -> View {
+        let newest = air.now_us as f64;
+        let behind = newest - self.head;
+        if !on || !(0.0..1e6).contains(&behind) {
+            self.head = newest;
+        } else {
+            // A little behind the newest, so that the next lump is there before it is needed.
+            self.head += passed * 1e6 * (1.0 + ((behind - 100_000.0) / 400_000.0).clamp(-0.5, 0.5));
+        }
+        let width = self.window * 1e6;
+        View { start: self.head - width, width }
+    }
+
+    pub fn look(&self, flavour: Flavour) -> Look {
+        Look { flavour, brightness: self.brightness, contrast: self.contrast }
+    }
+
+    /// The press to tell about: the chosen one, or the latest.
+    pub fn press(&self, rec: &Recording) -> Option<usize> {
+        self.chosen.filter(|&i| i < rec.presses.len()).or(rec.presses.len().checked_sub(1))
+    }
+
+    /// Burst `i` up close; worked out once, while its raw samples are kept.
+    pub fn follow(&mut self, air: &Air, i: usize) -> Option<&Followed> {
+        if !self.close.iter().any(|c| c.0 == i) {
+            let followed = follow(air, i);
+            self.close.push((i, followed));
+            if self.close.len() > 32 {
+                self.close.remove(0);
+            }
+        }
+        self.close.iter().find(|c| c.0 == i)?.1.as_ref()
+    }
+}
+
+/// How long the short pulses are between two times (µs): a quarter of all are no longer. 0 with none.
+fn short_us(rec: &Recording, start: u64, end: u64) -> f64 {
+    let at = |us: u64| rec.pulse_at(us).unwrap_or(rec.pulses.len());
+    let mut long: Vec<u32> = rec.pulses[at(start)..at(end).max(at(start))].iter().map(|p| p.duration_us).collect();
+    long.sort_unstable();
+    long.get(long.len() / 4).map_or(0.0, |us| f64::from((*us).min(1_000)))
+}
+
+/// The part of burst `i` that is drawn up close: from the first bit of the frame read in it, or from well
+/// inside it.
+fn follow(air: &Air, i: usize) -> Option<Followed> {
+    let rec = air.live.recording();
+    let burst = rec.bursts.get(i)?;
+    let Close { iq, start_us: begin, .. } = air.close.iter().find(|c| c.burst == i)?;
+    let path = burst.path?;
+    let first_bit = burst.frame.and_then(|f| rec.line(f)).and_then(|l| l.frame().first().map(|s| s.start_us as f64));
+    let from = first_bit.unwrap_or(burst.start_us as f64 + (burst.end_us - burst.start_us) as f64 * 0.4) - CLOSE_US * 0.04;
+    // Of its raw samples no more than are drawn, with room for the filters: a burst can last seconds.
+    let size = IqFormat::from_extension(&iq.format)?.bytes_per_sample();
+    let at = |us: f64| ((us - begin) / 1e6 * f64::from(iq.sample_rate)).clamp(0.0, (iq.samples.len() / size) as f64) as usize;
+    let part = at(from - 1_000.0)..at(from + CLOSE_US + 1_000.0);
+    let start_us = begin + part.start as f64 * 1e6 / f64::from(iq.sample_rate);
+    let shown = BurstIq { samples: iq.samples[part.start * size..part.end * size].to_vec(), format: iq.format.clone(), ..**iq };
+    // Wide enough for both tones, or for an on-off keyed carrier's edges.
+    let width = burst.deviation_hz.map_or(60_000.0, |d| (f64::from(d) * 2.0 + 40_000.0).max(60_000.0));
+    let trace = trace(&shown, f64::from(burst.carrier_hz?), width, path, short_us(rec, burst.start_us, burst.end_us) * 0.35)?;
+    Some(Followed { trace, start_us, from, path })
+}
+
+/// Where a live screen leads: what was heard so far, as a recording.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Go {
+    /// This press, in Capture.
+    Capture(usize),
+    Session,
+}
+
+/// The panel on the right. Where a finished recording goes is `into`.
+pub fn side(ui: &mut Ui, radio: &mut Radio, sight: &mut Sight, p: &Palette, into: Option<&PathBuf>, waterfall: bool) -> Option<Go> {
+    let mut go = None;
+    let (state, samples, recording, clipped) = {
+        let s = radio.shared();
+        // The strongest of the last second.
+        let clipped = s.air.rows.as_ref().map_or(0.0, |r| {
+            let from = s.air.now_us.saturating_sub(1_000_000);
+            r.kept().rev().map(|n| r.row(n).0).take_while(|a| a.end_us >= from).map(|a| a.clipped).fold(0.0, f32::max)
+        });
+        (s.state, s.samples, s.recording.clone(), clipped)
+    };
+    let before = radio.tuning.clone();
+    // The recording button keeps its place at the bottom.
+    let height = (ui.available_height() - 38.0 - 12.0).max(80.0);
+    egui::ScrollArea::vertical().id_salt("receiver").max_height(height).auto_shrink([false, false]).show(ui, |ui| {
+        ui.spacing_mut().item_spacing.y = 8.0;
+        which(ui, radio, p, state);
+        let choice = radio.choice();
+        let kind = choice.as_ref().and_then(Choice::kind);
+        if matches!(choice, Some(Choice::Playback(_))) {
+            ui.add(egui::Label::new(RichText::new("Played as if a radio heard it.").color(p.subtext)).wrap());
+        } else {
+            frequency(ui, &mut radio.tuning, sight, p);
+        }
+        demodulation(ui, &mut radio.tuning, p);
+        gains(ui, &mut radio.tuning, p, kind);
+        if waterfall {
+            for (name, value) in [("Brightness", &mut sight.brightness), ("Contrast", &mut sight.contrast)] {
+                let mut percent = (*value * 100.0).round() as i32;
+                slider(ui, p, name, &mut percent, 50..=200, 5, "%");
+                *value = percent as f32 / 100.0;
+            }
+        }
+        if clipped > 0.002 && state == State::On {
+            warning(ui, p, "Too strong: the signal is cut off. Lower the gain, or move the key away.");
+        }
+        let notice = radio.shared().notice.clone();
+        if let Some(text) = notice {
+            ui.add(egui::Label::new(RichText::new(text).color(p.subtext)).wrap());
+        }
+        if waterfall {
+            go = heard_here(ui, p, &radio.shared().air, sight);
+        }
+    });
+    ui.add_space(6.0);
+    // The words of the second one need more room.
+    let (first, second) = (egui::vec2(120.0, 38.0), egui::vec2(ui.available_width() - 128.0, 38.0));
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        let why_not = match (state, radio.choice()) {
+            (State::On, Some(Choice::Playback(_))) => Some("This is a recording already"),
+            (State::On, _) if !samples => Some("This radio gives no raw samples"),
+            (State::On, _) if into.is_some() => None,
+            _ => Some("Start the radio first"),
+        };
+        record(ui, radio, p, first, recording.map(|r| r.bytes), why_not, into);
+        let any = !radio.shared().air.live.recording().bursts.is_empty();
+        let session = ui.add_enabled(any, Button::new("Open in Session").min_size(second)).on_hover_text("Everything heard so far, by remote").on_disabled_hover_text("Nothing heard yet");
+        if session.clicked() {
+            go = Some(Go::Session);
+        }
+    });
+    if radio.tuning != before {
+        radio.tuned();
+    }
+    go
+}
+
+/// The button that records the raw samples; `bytes`: of the recording that is running, `why_not`: there is
+/// nothing to record.
+fn record(ui: &mut Ui, radio: &Radio, p: &Palette, wide: egui::Vec2, bytes: Option<u64>, why_not: Option<&str>, into: Option<&PathBuf>) {
+    match bytes {
+        Some(bytes) => {
+            let button = Button::new(RichText::new(format!("Stop, {}", size(bytes))).font(bold(14.0)));
+            if ui.add(button.min_size(wide).fill(p.tint(p.red, 0.28)).stroke(Stroke::new(1.0, p.red))).on_hover_text("Stop recording").clicked() {
+                radio.end_recording();
+            }
+        }
+        None => {
+            let button = ui.add_enabled(why_not.is_none(), Button::new("Record IQ").min_size(wide));
+            let button = button.on_hover_text("Keep the raw samples in a file").on_disabled_hover_text(why_not.unwrap_or_default());
+            if let (true, Some(into)) = (button.clicked(), into) {
+                radio.record(into.clone());
+            }
+        }
+    }
+}
+
+/// How long ago something was.
+fn ago(us: u64) -> String {
+    match us / 1_000_000 {
+        s @ 0..60 => format!("{s} s"),
+        s => format!("{} min", s / 60),
+    }
+}
+
+/// The presses, the latest first.
+fn heard_here(ui: &mut Ui, p: &Palette, air: &Air, sight: &mut Sight) -> Option<Go> {
+    let rec = air.live.recording();
+    if rec.presses.is_empty() {
+        return None;
+    }
+    ui.add_space(8.0);
+    ui.label(RichText::new("Heard here").font(bold(14.0)));
+    ui.spacing_mut().item_spacing.y = 2.0;
+    let shown = sight.press(rec);
+    let mut go = None;
+    for i in (0..rec.presses.len()).rev().take(200) {
+        let Some(f) = rec.press_frame(i) else { continue };
+        let (rect, response) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 32.0), Sense::click());
+        let button = f.button_label();
+        response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, shown == Some(i), format!("Press {}, {button}", i + 1)));
+        let ground = if shown == Some(i) { p.surface0 } else if response.hovered() { p.tint(p.surface0, 0.5) } else { p.mantle };
+        let painter = ui.painter_at(rect);
+        painter.rect_filled(rect, 8.0, ground);
+        let y = rect.center().y;
+        painter.text(Pos2::new(rect.left() + 10.0, y), Align2::LEFT_CENTER, ago(air.now_us.saturating_sub(rec.presses[i].end_us)), mono(12.0), p.subtext);
+        let count = f.counter().unwrap_or_default();
+        let end = painter.text(Pos2::new(rect.right() - 10.0, y), Align2::RIGHT_CENTER, count, mono(12.0), p.text).left();
+        let name = Rect::from_min_max(Pos2::new(rect.left() + 74.0, rect.top()), Pos2::new(end - 8.0, rect.bottom()));
+        painter.with_clip_rect(name).text(name.left_center(), Align2::LEFT_CENTER, button, body(14.0), p.text);
+        if response.clicked() {
+            sight.chosen = Some(i);
+            if response.double_clicked() {
+                go = Some(Go::Capture(i));
+            }
+        }
+    }
+    go
+}
+
+/// The radio to use, and what to do when there is none.
+fn which(ui: &mut Ui, radio: &mut Radio, p: &Palette, state: State) {
+    let (found, looking, problems) = {
+        let s = radio.shared();
+        (s.found.clone(), s.looking, s.problems.clone())
+    };
+    let found = found.unwrap_or_default();
+    if found.is_empty() {
+        if looking {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(RichText::new("Looking for radios").color(p.subtext));
+            });
+            return;
+        }
+        ui.label(RichText::new("No radio found").font(bold(16.0)));
+        for why in problems {
+            ui.add(egui::Label::new(RichText::new(why).color(p.subtext)).wrap());
+        }
+        if ui.button("Look again").clicked() {
+            radio.find();
+        }
+        return;
+    }
+    let now = radio.chosen.min(found.len() - 1);
+    let mut chosen = now;
+    ui.add_enabled_ui(state == State::Off, |ui| {
+        // From the right: the box takes the room the button leaves.
+        ui.horizontal(|ui| ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let look = ui.add_enabled(!looking, Button::new("↻"));
+            if look.accessible_name("Look for radios again").on_hover_text("Look for radios again").clicked() {
+                radio.find();
+            }
+            let combo = ComboBox::from_id_salt("radio").width(ui.available_width()).truncate();
+            let shown = combo.selected_text(found[now].name()).show_ui(ui, |ui| {
+                for (i, c) in found.iter().enumerate() {
+                    ui.selectable_value(&mut chosen, i, c.name());
+                }
+            });
+            shown.response.on_hover_text(found[now].name());
+        }));
+    });
+    if chosen != now {
+        radio.choose(chosen);
+    }
+}
+
+fn mhz(hz: u32) -> String {
+    let text = format!("{:.6}", f64::from(hz) / 1e6);
+    // Three places at least.
+    let keep = text.trim_end_matches('0').len().max(text.len() - 3);
+    text[..keep].to_string()
+}
+
+fn frequency(ui: &mut Ui, t: &mut Tuning, sight: &mut Sight, p: &Palette) {
+    let label = ui.label(RichText::new("Frequency, MHz").color(p.subtext));
+    let mut text = sight.typed.clone().unwrap_or_else(|| mhz(t.frequency));
+    let edit = egui::TextEdit::singleline(&mut text).font(mono_bold(24.0)).margin(Margin::symmetric(12, 6)).desired_width(f32::INFINITY);
+    let response = ui.add(edit).labelled_by(label.id);
+    if response.has_focus() || response.changed() {
+        sight.typed = Some(text.clone());
+    }
+    if response.lost_focus() {
+        if let Some(hz) = parse_frequency_arg(&text.replace(',', ".")) {
+            t.frequency = hz;
+        }
+        sight.typed = None;
+    }
+    ui.spacing_mut().item_spacing.x = 6.0;
+    let width = (ui.available_width() - 12.0) / 3.0;
+    for row in FREQUENCIES.chunks(3) {
+        ui.horizontal(|ui| {
+            for &hz in row {
+                let on = t.frequency == hz;
+                let button = Button::new(RichText::new(mhz(hz)).font(mono(13.0))).min_size(egui::vec2(width, 0.0));
+                if ui.add(button.fill(if on { p.tint(p.mauve, 0.26) } else { p.base }).stroke(Stroke::new(1.0, if on { p.mauve } else { p.surface1 }))).clicked() {
+                    (t.frequency, sight.typed) = (hz, None);
+                }
+            }
+        });
+    }
+}
+
+fn demodulation(ui: &mut Ui, t: &mut Tuning, p: &Palette) {
+    egui::Frame::new().fill(p.crust).corner_radius(10.0).inner_margin(3.0).show(ui, |ui| {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 2.0;
+            let width = (ui.available_width() - 4.0) / 3.0;
+            for (which, name) in Demodulation::ALL {
+                let on = t.demodulation == which;
+                let button = Button::new(RichText::new(name).font(bold(14.0))).min_size(egui::vec2(width, 0.0)).stroke(Stroke::NONE).fill(if on { p.surface0 } else { p.crust });
+                if ui.add(button).on_hover_text("Which signals are read: on-off keyed (AM), 2-FSK (FM), or both").clicked() {
+                    t.demodulation = which;
+                }
+            }
+        });
+    });
+}
+
+fn gains(ui: &mut Ui, t: &mut Tuning, p: &Palette, kind: Option<RadioKind>) {
+    match kind {
+        Some(RadioKind::HackRf) => {
+            slider(ui, p, "LNA gain", &mut t.lna, 0..=40, 8, " dB");
+            slider(ui, p, "VGA gain", &mut t.vga, 0..=62, 2, " dB");
+            ui.checkbox(&mut t.amp, "Amplifier, for weak signals");
+        }
+        Some(RadioKind::RtlSdr | RadioKind::Soapy) => slider(ui, p, "Gain", &mut t.vga, 0..=50, 1, " dB"),
+        Some(RadioKind::Flipper) => {
+            let label = ui.label(RichText::new("Receive preset (doctor-firmware)").color(p.subtext));
+            let own = "The firmware's own AM";
+            let shown = if t.preset.is_empty() { own.to_string() } else { t.preset.clone() };
+            ComboBox::from_id_salt("preset").width(ui.available_width()).selected_text(shown).show_ui(ui, |ui| {
+                ui.selectable_value(&mut t.preset, String::new(), own);
+                for (name, what) in PRESETS {
+                    ui.selectable_value(&mut t.preset, name.to_string(), format!("{name}: {what}"));
+                }
+            }).response.labelled_by(label.id);
+        }
+        None => {}
+    }
+}
+
+/// A named slider with its value beside the name.
+fn slider<N: egui::emath::Numeric>(ui: &mut Ui, p: &Palette, name: &str, value: &mut N, range: std::ops::RangeInclusive<N>, step: u32, unit: &str) {
+    ui.vertical(|ui| {
+        ui.spacing_mut().item_spacing.y = 2.0;
+        let label = ui.horizontal(|ui| {
+            let label = ui.label(RichText::new(name).color(p.subtext));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| ui.label(RichText::new(format!("{}{unit}", value.to_f64())).font(mono(13.0))));
+            label
+        });
+        ui.spacing_mut().slider_width = ui.available_width();
+        ui.add(Slider::new(value, range).step_by(f64::from(step)).show_value(false)).labelled_by(label.inner.id);
+    });
+}
+
+fn size(bytes: u64) -> String {
+    if bytes >= 1 << 30 { format!("{:.2} GB", bytes as f64 / (1u64 << 30) as f64) } else { format!("{:.0} MB", bytes as f64 / (1u64 << 20) as f64) }
+}
+
+/// The press the screen tells about, in large.
+pub fn heard(ui: &mut Ui, p: &Palette, air: &Air, press: Option<usize>, state: State) {
+    let rec = air.live.recording();
+    let Some(f) = press.and_then(|i| rec.press_frame(i)) else {
+        ui.label(RichText::new(if state == State::On { "Listening" } else { "Nothing heard yet" }).font(bold(22.0)));
+        ui.add(egui::Label::new(RichText::new(if state == State::On { "Press a button on a remote." } else { "Start the radio, then press a button on a remote." }).color(p.subtext)).wrap());
+        return;
+    };
+    ui.label(RichText::new(f.button_label()).font(bold(28.0)));
+    egui::Grid::new("heard").num_columns(2).spacing([14.0, 9.0]).min_row_height(22.0).show(ui, |ui| {
+        let label = |ui: &mut Ui, text: &str| ui.label(RichText::new(text).color(p.subtext));
+        if let Some(remote) = f.remote() {
+            label(ui, "Remote");
+            tag(ui, p, &remote, p.blue);
+            ui.end_row();
+        }
+        if let Some(counter) = f.counter() {
+            label(ui, "Counter");
+            tag(ui, p, &counter, p.green);
+            ui.end_row();
+        }
+        label(ui, "Protocol");
+        ui.label(&f.protocol);
+        ui.end_row();
+        let burst = press.and_then(|i| rec.presses[i].frames.first()).and_then(|n| rec.bursts.iter().find(|b| b.frame == Some(*n)));
+        if let Some(b) = burst {
+            if let Some(hz) = b.carrier_hz {
+                label(ui, "Carrier");
+                ui.label(RichText::new(format!("{:.3} MHz", f64::from(hz) / 1e6)).font(mono(13.0)));
+                ui.end_row();
+            }
+            if let Some(snr) = b.snr_db {
+                label(ui, "Strength");
+                ui.label(RichText::new(format!("{snr:.0} dB over the noise")).font(mono(13.0)));
+                ui.end_row();
+            }
+        }
+    });
+}
+
+/// The large button that starts and stops the radio.
+pub fn start_stop(ui: &mut Ui, radio: &mut Radio, p: &Palette) {
+    let (state, any) = {
+        let s = radio.shared();
+        (s.state, s.found.as_ref().is_some_and(|f| !f.is_empty()))
+    };
+    let text = match state {
+        State::Off => "Start",
+        State::Starting => "Starting",
+        State::On => "Stop",
+        State::Stopping => "Stopping",
+    };
+    let clicked = ui.add_enabled_ui(any && matches!(state, State::Off | State::On), |ui| primary(ui, p, text)).inner.clicked();
+    if clicked {
+        radio.toggle();
+    }
+}

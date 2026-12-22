@@ -6,10 +6,30 @@ It works like a logic analyzer, with KAT's protocol decoders underneath.
 
 ![The Capture screen: a car key's carrier, with its bits, bytes and frame lined up below, and the next press under it](docs/images/capture-mocha.png)
 
-**This is an early version, from source only.** It opens saved recordings. It does not open a radio, and it
-cannot transmit. So far it has been run on Linux only.
+**This is an early version, from source only.** It listens with a radio and opens saved recordings. It cannot
+transmit: the code for that is left out when it is built. So far it has been run on Linux only.
 
 ## What works
+
+**Live** shows what a radio hears, as it comes.
+
+- The spectrum, its level, every burst, and the presses of each remote run along on one time line. The latest
+  press is told about in large: its button, the remote's number, the counter.
+- Two of its bursts are drawn up close, to see how clean the signal is.
+- Double-click a press to look at it in Capture while the radio goes on listening.
+
+![The Live screen: spectrum, level, bursts and presses running along, with two bursts up close](docs/images/live-mocha.png)
+
+**Waterfall** shows where in the band something is sent.
+
+- The spectrum now, the highest it has been, and the noise, with the last seconds falling below. Each press is
+  framed at its frequency.
+- Zoom into the band, point at a signal to read its frequency, double-click to tune there.
+
+![The Waterfall screen: the band's spectrum, with the presses of a car key framed below it](docs/images/waterfall-latte.png)
+
+**Record IQ** on either screen keeps the raw samples in a file, in the folder `KAT` in your documents; it is
+opened when you stop. What was heard can also be saved as a Flipper `.sub`.
 
 **Capture** draws every pulse of a recording.
 
@@ -36,6 +56,21 @@ Windows, `~/Library/Application Support/kat-gui` on macOS.
 
 Colours are Catppuccin Mocha or Latte; the button in the bar changes them.
 
+## Radios
+
+| Radio | What it gives |
+|---|---|
+| HackRF One | Spectrum, presses and IQ recordings, 2 MHz of the band at a time |
+| RTL-SDR | The same |
+| A radio that [SoapySDR](https://github.com/pothosware/SoapySDR) drives, such as an Airspy or a LimeSDR | The same, with SoapySDR and the radio's module installed |
+| Flipper Zero on USB | Bursts and presses on the Live screen; it sends no raw samples, so there is no spectrum |
+
+KAT-GUI has been tried with a HackRF One. The others run on the code KAT uses them with
+([its radio hardware section](https://github.com/KaraZajac/KAT#radio-hardware) says what each needs, and which USB
+permissions or drivers), but have not been tried in KAT-GUI yet.
+
+Without a radio, `kat-gui --play recording.cs8` plays an IQ recording as if one heard it.
+
 ## What it opens
 
 | Files | From |
@@ -50,13 +85,22 @@ it. [KAT-Recordings](https://github.com/KaraZajac/KAT-Recordings) has some
 
 ## Build and run
 
-It needs [Rust](https://rustup.rs) 1.95 or later.
+It needs [Rust](https://rustup.rs) 1.95 or later, and the HackRF library:
+
+```
+sudo apt install libhackrf-dev pkg-config libusb-1.0-0-dev   # Debian / Ubuntu
+sudo dnf install hackrf-devel pkg-config libusb1-devel       # Fedora
+brew install hackrf                                          # macOS
+```
 
 ```
 git clone https://github.com/KaraZajac/KAT-GUI
 cd KAT-GUI
-cargo run --release -- recording.sub
+cargo run --release
 ```
+
+To build it without HackRF support, and so without that library, add
+`--no-default-features --features gpl-tuners`. Files can be named at the end: `cargo run --release -- recording.sub`.
 
 Recordings can also be opened with the **Open** button, or dropped on the window (not on Linux under Wayland
 yet).
@@ -71,9 +115,9 @@ install -Dm644 crates/kat-gui/assets/kat-gui.desktop ~/.local/share/applications
 
 ## Planned
 
-Live reception with a waterfall, a screen for pulse and timing analysis, one for working out unknown signals
-bit by bit, a library of the remotes you have heard, and the rest of what
-[KAT Mobile](https://github.com/KaraZajac/KAT-Mobile) does. The greyed-out tabs are these.
+A screen for pulse and timing analysis, one for working out unknown signals bit by bit, a library of the remotes
+you have heard, hopping between frequencies, and the rest of what
+[KAT Mobile](https://github.com/KaraZajac/KAT-Mobile) does. The greyed-out tabs are the first three.
 
 ## Security and legal disclaimer
 
@@ -85,9 +129,16 @@ contributors assume no liability for misuse or damage arising from its use.
 
 ## Credits and license
 
-The decoders, the receive pipeline and the signal analysis are [kat-core](https://github.com/KaraZajac/kat-core)'s, the
-library KAT-GUI shares with KAT and KAT Mobile ([KAT's credits](https://github.com/KaraZajac/KAT#credits) name the
-projects they build on). KAT-GUI is released under the [BSD 3-Clause License](LICENSE).
+The decoders, the receive pipeline, the signal analysis and the radios are [kat-core](https://github.com/KaraZajac/kat-core)'s,
+which KAT-GUI shares with KAT and KAT Mobile ([KAT's credits](https://github.com/KaraZajac/KAT#credits) name the
+projects they build on).
+
+KAT-GUI's own code is released under the [BSD 3-Clause License](LICENSE). Built as above it also contains drivers
+for RTL-SDR dongles with an E4000, FC0012, FC0013 or FC2580 tuner, which are under the GNU General Public License,
+version 2 or later. A KAT-GUI built with them is distributed under the [GNU General Public License, version 3 or
+later](COPYING): version 3 because some of the interface's libraries are under the Apache License 2.0, which version
+2 does not admit. `--no-default-features --features hackrf` builds it without those drivers, under the BSD license
+and its libraries' own.
 
 The interface uses [egui](https://github.com/emilk/egui), the [Catppuccin](https://catppuccin.com) colours, and
 the fonts [Inter](https://rsms.me/inter/) and [JetBrains Mono](https://www.jetbrains.com/lp/mono/), both under

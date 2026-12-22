@@ -17,9 +17,13 @@ struct Trace {
 
 fn trace(rec: &Recording, view: &View, rect: Rect) -> Trace {
     let mut out = Trace::default();
-    let Some(first) = rec.pulse_at(view.start.max(0.0) as u64) else { return out };
-    out.steps.push((rect.left(), rec.pulses[first].level));
-    let mut last = rect.left();
+    // While a radio listens, the time on screen can begin before the recording, and after its last pulse.
+    let mut last = view.x(0.0, rect).max(rect.left());
+    let Some(first) = rec.pulse_at(view.start.max(0.0) as u64) else {
+        out.steps.extend((!rec.pulses.is_empty()).then_some((last, false)));
+        return out;
+    };
+    out.steps.push((last, rec.pulses[first].level));
     for i in first + 1..rec.pulses.len() {
         let x = view.x(rec.starts[i] as f64, rect);
         if x >= rect.right() {
@@ -84,5 +88,10 @@ mod tests {
         let t = trace(&rec, &View { start: 0.0, width: 40_000.0 }, rect);
         assert_eq!(t.blocks.len(), 1, "{:?}", t.blocks);
         assert!(t.steps.len() < 120 && t.blocks[0].1 - t.blocks[0].0 > 98.0);
+        // As a radio's time line runs along: from before the first pulse, and past the last.
+        let t = trace(&rec, &View { start: -500.0, width: 1_000.0 }, rect);
+        assert_eq!((t.steps[0], t.steps.len()), ((50.0, true), 5));
+        let t = trace(&rec, &View { start: 50_000.0, width: 1_000.0 }, rect);
+        assert_eq!((t.steps, t.blocks.len()), (vec![(0.0, false)], 0));
     }
 }
