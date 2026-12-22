@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=KAT-GUI
+Comment=Capture, analyze and reverse engineer sub-GHz signals
+Exec=kat-gui %F
+Icon=kat-gui
+Terminal=false
+Categories=Science;Engineering;Electronics;

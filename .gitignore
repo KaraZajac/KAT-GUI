@@ -1,0 +1,5 @@
+target/
+# Local links to KAT, for the full test run (docs/development.md)
+/crates/kat-core/IMPORTS
+/crates/kat-core/REFERENCES
+*.swp

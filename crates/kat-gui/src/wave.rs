@@ -1,0 +1,88 @@
+//! Drawing a carrier that is on or off.
+
+use crate::time::View;
+use eframe::egui::{Color32, Painter, Pos2, Rect, Shape, Stroke};
+use kat_core::recording::Recording;
+
+/// Changes closer together than this (points) are drawn as one block.
+const DENSE: f32 = 0.8;
+
+/// The line to draw and the stretches too dense for one, as x positions.
+#[derive(Debug, Default, PartialEq)]
+struct Trace {
+    /// (x, on) at every change of level, from the left edge on.
+    steps: Vec<(f32, bool)>,
+    blocks: Vec<(f32, f32)>,
+}
+
+fn trace(rec: &Recording, view: &View, rect: Rect) -> Trace {
+    let mut out = Trace::default();
+    let Some(first) = rec.pulse_at(view.start.max(0.0) as u64) else { return out };
+    out.steps.push((rect.left(), rec.pulses[first].level));
+    let mut last = rect.left();
+    for i in first + 1..rec.pulses.len() {
+        let x = view.x(rec.starts[i] as f64, rect);
+        if x >= rect.right() {
+            break;
+        }
+        if x - last < DENSE {
+            match out.blocks.last_mut() {
+                Some(b) if last - b.1 < DENSE => b.1 = x,
+                _ => out.blocks.push((last, x)),
+            }
+        }
+        match out.steps.last_mut() {
+            Some(s) if x - last < DENSE => s.1 = rec.pulses[i].level,
+            _ => out.steps.push((x, rec.pulses[i].level)),
+        }
+        last = x;
+    }
+    out
+}
+
+/// Draw the carrier of the part of `rec` in `view` as a line in `rect`: high is on.
+pub fn draw(painter: &Painter, rec: &Recording, view: &View, rect: Rect, color: Color32, width: f32) {
+    let t = trace(rec, view, rect);
+    let y = |on: bool| if on { rect.top() } else { rect.bottom() };
+    let mut points = Vec::with_capacity(t.steps.len() * 2 + 1);
+    for (i, &(x, on)) in t.steps.iter().enumerate() {
+        if i > 0 {
+            points.push(Pos2::new(x, y(t.steps[i - 1].1)));
+        }
+        points.push(Pos2::new(x, y(on)));
+    }
+    if let Some(&(_, on)) = t.steps.last() {
+        points.push(Pos2::new(rect.right(), y(on)));
+    }
+    for (a, b) in t.blocks {
+        painter.rect_filled(Rect::from_x_y_ranges(a..=b.max(a + 0.5), rect.y_range()), 0.0, color);
+    }
+    painter.add(Shape::line(points, Stroke::new(width, color)));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+
+    #[test]
+    fn a_trace_shows_every_change_or_a_block() {
+        let dir = std::env::temp_dir().join(format!("kat-gui-wave-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("steps.sub");
+        let raw: Vec<String> = (0..200).flat_map(|_| ["100".to_string(), "-100".to_string()]).collect();
+        std::fs::write(&path, format!("Filetype: Flipper SubGhz RAW File\nVersion: 1\nFrequency: 433920000\nPreset: FuriHalSubGhzPresetOok650Async\nProtocol: RAW\nRAW_Data: {}\n", raw.join(" "))).unwrap();
+        let rec = kat_core::recording::open(Path::new(&path)).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(rec.length_us(), 40_000);
+        let rect = Rect::from_min_max([0.0, 0.0].into(), [100.0, 10.0].into());
+        // 1 ms on 100 points: ten pulses, each ten points wide
+        let t = trace(&rec, &View { start: 0.0, width: 1_000.0 }, rect);
+        assert_eq!((t.steps.len(), t.blocks.len()), (10, 0));
+        assert_eq!(t.steps[1], (10.0, false));
+        // the whole recording: four pulses a point, one block
+        let t = trace(&rec, &View { start: 0.0, width: 40_000.0 }, rect);
+        assert_eq!(t.blocks.len(), 1, "{:?}", t.blocks);
+        assert!(t.steps.len() < 120 && t.blocks[0].1 - t.blocks[0].0 > 98.0);
+    }
+}

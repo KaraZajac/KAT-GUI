@@ -1,0 +1,15 @@
+[workspace]
+resolver = "2"
+members = ["crates/kat-core", "crates/kat-gui"]
+default-members = ["crates/kat-gui"]
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+
+# Decoders and drawing are slow without optimisation; a debug build must still be usable.
+[profile.dev]
+opt-level = 1
+debug = "line-tables-only"
+[profile.dev.package."*"]
+opt-level = 2
