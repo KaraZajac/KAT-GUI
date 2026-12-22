@@ -1,5 +1,4 @@
 target/
-# Local links to KAT, for the full test run (docs/development.md)
-/crates/kat-core/IMPORTS
-/crates/kat-core/REFERENCES
+# A local link to the recording library, for the tests that open one (docs/development.md)
+/IMPORTS
 *.swp

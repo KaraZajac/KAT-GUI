@@ -85,8 +85,9 @@ contributors assume no liability for misuse or damage arising from its use.
 
 ## Credits and license
 
-The decoders, the receive pipeline and the signal analysis are KAT's ([its credits](https://github.com/KaraZajac/KAT#credits)
-name the projects they build on). KAT-GUI is released under the [BSD 3-Clause License](LICENSE).
+The decoders, the receive pipeline and the signal analysis are [kat-core](https://github.com/KaraZajac/kat-core)'s, the
+library KAT-GUI shares with KAT and KAT Mobile ([KAT's credits](https://github.com/KaraZajac/KAT#credits) name the
+projects they build on). KAT-GUI is released under the [BSD 3-Clause License](LICENSE).
 
 The interface uses [egui](https://github.com/emilk/egui), the [Catppuccin](https://catppuccin.com) colours, and
 the fonts [Inter](https://rsms.me/inter/) and [JetBrains Mono](https://www.jetbrains.com/lp/mono/), both under

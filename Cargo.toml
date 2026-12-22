@@ -1,7 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/kat-core", "crates/kat-gui"]
-default-members = ["crates/kat-gui"]
+members = ["crates/kat-gui"]
 
 [profile.release]
 opt-level = 3

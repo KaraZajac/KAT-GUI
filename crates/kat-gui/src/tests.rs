@@ -12,7 +12,7 @@ const ESCAPE: &str = "ford/2016_ford_escape_rs2_l2_u2_t2_p2.sub";
 
 /// A recording of KAT's library, where it is linked (docs/development.md).
 fn library(file: &str) -> Option<PathBuf> {
-    let path = Path::new("../kat-core/IMPORTS").join(file);
+    let path = Path::new("../../IMPORTS").join(file);
     if !path.exists() {
         eprintln!("Skip: {} not found", path.display());
     }
@@ -176,7 +176,7 @@ fn a_file_that_does_not_open_says_why() {
     std::fs::remove_dir_all(&dir).unwrap();
     assert!(h.state().docs.is_empty());
     assert!(h.query_by_label_contains("broken.sub did not open.").is_some());
-    assert!(h.query_by_label_contains("picture.png did not open. KAT-GUI opens Flipper .sub files").is_some());
+    assert!(h.query_by_label_contains("picture.png did not open. Only Flipper .sub files and IQ recordings").is_some());
     h.get_all_by_label("Dismiss").next().unwrap().click();
     h.run_steps(3);
     assert_eq!(h.get_all_by_label("Dismiss").count(), 1);

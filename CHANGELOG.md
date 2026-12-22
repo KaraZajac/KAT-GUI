@@ -13,4 +13,5 @@ All notable changes to KAT-GUI are documented here.
 - Flipper `.sub` files and IQ recordings, decoded by KAT's decoders.
 - Notes per recording, kept apart from it.
 - Catppuccin Mocha and Latte.
-- **kat-core**: KAT's signal core as a library.
+- The signal work is done by [kat-core](https://github.com/KaraZajac/kat-core), the library KAT-GUI shares with KAT
+  and KAT Mobile.
