@@ -364,7 +364,7 @@ pub fn remotes_in(rec: &Recording, id: &str, parts: &[Part]) -> Vec<Remote> {
     let of = |(protocol, number, presses): (String, Option<String>, Vec<usize>)| {
         let heard = presses.iter().filter_map(|&n| {
             let f = rec.press_frame(n)?;
-            let (bits, as_sent) = bits_of(rec, *rec.presses[n].frames.first()?);
+            let (bits, as_sent) = bits_of(rec, rec.press_copy(n)?);
             Some(Press {
                 n,
                 at_us: rec.presses[n].start_us,

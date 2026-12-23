@@ -298,7 +298,7 @@ impl Doc {
             self.view.set((p.start_us + p.end_us) as f64 / 2.0 - width / 2.0, width, total);
             return;
         }
-        let first = p.frames[0];
+        let first = self.rec.press_copy(press).unwrap_or(p.frames[0]);
         let bits = self.line(first).and_then(|l| l.frame().first().map(|s| s.start_us));
         let frame = &self.rec.frames[first];
         let whole = (frame.end_us - frame.start_us) as f64;

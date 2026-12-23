@@ -221,6 +221,61 @@ fn a_real_recording_on_both_screens() {
     assert_eq!(doc.head, doc.rec.presses[4].start_us as f64);
 }
 
+/// Copies of a BMW/Mini V3 frame (`CC`, 64 bits and a check byte) as its remote sends them; for each: its check byte
+/// and how many bits of that came.
+fn copies(dir: &Path, name: &str, copies: &[(u8, u32)]) -> PathBuf {
+    let mut raw: Vec<i64> = Vec::new();
+    let mut put = |level: bool, us: i64| match raw.last_mut() {
+        Some(last) if (*last > 0) == level => *last += if level { us } else { -us },
+        _ => raw.push(if level { us } else { -us }),
+    };
+    for &(check, came) in copies {
+        put(false, 500);
+        put(true, 95);
+        let (mut half, mut level) = (true, false);
+        let bits = |v: u64, n: u32| (0..n).rev().map(move |i| v >> i & 1 == 1);
+        for bit in bits(0xCC, 8).chain(bits(0x080B_FBB3_760E_BAC0, 64)).chain(bits(u64::from(check) >> (8 - came), came)) {
+            if half || level != bit {
+                put(level, if half { 95 } else { 190 });
+                (half, level) = (false, !level);
+            } else {
+                put(level, 95);
+                put(!level, 95);
+            }
+        }
+        if level {
+            put(true, 400);
+        }
+        put(false, 16_500);
+    }
+    let words: Vec<String> = raw.iter().map(i64::to_string).collect();
+    let path = dir.join(format!("{name}.sub"));
+    std::fs::write(&path, format!("Filetype: Flipper SubGhz RAW File\nVersion: 1\nFrequency: 433920000\nPreset: FuriHalSubGhzPreset2FSKDev476Async\nProtocol: RAW\nRAW_Data: {}\n", words.join(" "))).unwrap();
+    path
+}
+
+/// A press is shown by the copy of its frame that came in whole, and one that ended before its check is not said to have
+/// failed, nor its protocol to have no check.
+#[test]
+fn a_press_is_shown_by_its_whole_copy() {
+    let dir = temp("copies");
+    std::fs::create_dir_all(&dir).unwrap();
+    for (name, sent, says) in [
+        ("whole", &[(0x49, 8), (0x49, 8)][..], "Holds"),
+        ("damaged-first", &[(0x41, 8), (0x49, 3), (0x49, 8)], "Holds"),
+        ("damaged", &[(0x41, 8), (0x41, 8)], "Fails"),
+        ("cut-short", &[(0x49, 3), (0x49, 2)], "Not in this frame"),
+    ] {
+        let mut h = start(vec![copies(&dir, name, sent)], None);
+        settle(&mut h);
+        click(&mut h, "Press 1: Lock");
+        let doc = &h.state().docs[0];
+        assert_eq!((doc.rec.presses.len(), doc.rec.frames.len()), (1, sent.len()), "{name}");
+        assert!(h.query_by_label(says).is_some(), "{name}: {says}");
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// The lanes of a 1440-point window: from the names to the side panel.
 const LANES: egui::Rect = egui::Rect { min: egui::pos2(132.0, 105.0), max: egui::pos2(1148.0, 600.0) };
 
@@ -535,7 +590,7 @@ fn shots_of_a_change() {
     std::thread::sleep(Duration::from_millis(300));
     h.run_steps(5);
     shot(&mut h, "edit-mocha");
-    click(&mut h, "Send now");
+    send_now(&mut h);
     until(&mut h, "still sending", &|a| a.radio().shared().sending.is_none());
     click(&mut h, "Latte");
     shot(&mut h, "edit-latte");
@@ -1563,6 +1618,13 @@ fn received(m: &crate::radio::Message) -> Vec<u64> {
     frames
 }
 
+/// Send what Edit has ready, once it can be sent: on a busy machine the radio is found a moment later.
+fn send_now(h: &mut Harness<'static, App>) {
+    until(h, "it cannot be sent", &|a| a.radio().send_problem().is_none());
+    h.run_steps(2);
+    click(h, "Send now");
+}
+
 /// The text of a label that contains this.
 fn says(h: &Harness<'static, App>, part: &str) -> Option<String> {
     h.query_all_by_label_contains(part).next().and_then(|n| n.accesskit_node().label().or(n.value()))
@@ -1592,7 +1654,7 @@ fn a_frame_is_changed_and_sent() {
     let battery = |front: u64| 0x70 | u64::from(front.count_ones()) & 7;
     let was = front(1, 0x3FA, 0x9C5E);
     // As it is: three copies, on the frequency and in the way it was recorded.
-    click(&mut h, "Send now");
+    send_now(&mut h);
     let plain = sent.recv_timeout(Duration::from_secs(10)).unwrap();
     let first = received(&plain);
     assert_eq!(first.len(), 3);
@@ -1606,7 +1668,7 @@ fn a_frame_is_changed_and_sent() {
     assert!(bit(&h, 17).ends_with(": 1"));
     assert!(says(&h, "bits changed").is_some(), "the checksum follows");
     until(&mut h, "it is being sent", &|a| a.radio().shared().sending.is_none());
-    click(&mut h, "Send now");
+    send_now(&mut h);
     let changed = received(&sent.recv_timeout(Duration::from_secs(10)).unwrap());
     let other = front(1, 0x3FA, 0x9C5F);
     assert_eq!(changed.len(), 3);
@@ -1619,7 +1681,7 @@ fn a_frame_is_changed_and_sent() {
     click(&mut h, &label);
     assert!(says(&h, " should be ").is_some());
     until(&mut h, "it is being sent", &|a| a.radio().shared().sending.is_none());
-    click(&mut h, "Send now");
+    send_now(&mut h);
     let wrong = received(&sent.recv_timeout(Duration::from_secs(10)).unwrap());
     assert!(wrong.iter().all(|f| *f == changed[0] ^ 1), "{wrong:X?}");
     click(&mut h, "Keep it right");
@@ -1668,7 +1730,7 @@ fn a_changed_frame_is_heard_as_it_was_changed() {
             click(&mut h, "2-FSK");
         }
         until(&mut h, "it is being sent", &|a| a.radio().shared().sending.is_none());
-        click(&mut h, "Send now");
+        send_now(&mut h);
         let m = sent.recv_timeout(Duration::from_secs(10)).unwrap();
         assert_eq!(m.modulation.is_fsk(), fm);
         let mut seed = 5u32;
@@ -1710,8 +1772,10 @@ fn what_was_just_heard_is_changed_and_sent() {
     let play = played(&dir, 3);
     let (sink, sent) = std::sync::mpsc::channel();
     let radio = How { play: vec![play], speed: f64::INFINITY, discover: no_radio, sink: Some(sink) };
+    let mut quiet = start(Vec::new(), None);
+    click(&mut quiet, "Live");
+    assert!(quiet.get_by_label("Change and send").accesskit_node().is_disabled(), "nothing was heard yet");
     let mut h = start_with(Start { dir: Some(dir.join("data")), recordings: Some(dir.join("recordings")), radio, ..Start::default() });
-    assert!(h.get_by_label("Change and send").accesskit_node().is_disabled(), "nothing was heard yet");
     listen(&mut h);
     click(&mut h, "Change and send");
     until(&mut h, "it is not read", &|a| a.docs.first().is_some_and(|d| !d.attempts.is_empty()));
@@ -1728,7 +1792,7 @@ fn what_was_just_heard_is_changed_and_sent() {
         std::thread::sleep(Duration::from_millis(10));
         h.step();
     }
-    click(&mut h, "Send now");
+    send_now(&mut h);
     let m = sent.recv_timeout(Duration::from_secs(10)).unwrap();
     assert!(m.what.ends_with(", 1 bit changed") && m.frequency.abs_diff(433_960_000) < 2_000, "{} {}", m.what, m.frequency);
     // 4 copies of 12 bits, each a gap and a pulse: with the first pulse of each, 4 times 25 levels and the pauses.
@@ -1762,7 +1826,7 @@ fn what_is_sent_can_be_stopped_and_saved() {
         (a.times, a.pause_ms) = (50, 400);
     }
     h.run_steps(3);
-    click(&mut h, "Send now");
+    send_now(&mut h);
     until(&mut h, "it is not being sent", &|a| a.radio().shared().sending.as_ref().is_some_and(|s| s.0.share() > 0.001));
     assert!(h.query_by_label("Send now").is_none(), "one at a time");
     click(&mut h, "Stop sending");

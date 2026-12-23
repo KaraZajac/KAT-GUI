@@ -189,7 +189,7 @@ fn marks(ui: &Ui, painter: &egui::Painter, p: &Palette, sight: &mut Sight, rec: 
         let on = chosen == Some(i);
         let line = if on { p.mauve } else { p.surface2 };
         let (top, bottom) = (y(press.end_us as f64) - 4.0, y(press.start_us as f64) + 4.0);
-        let burst = press.frames.first().and_then(|n| rec.bursts.iter().find(|b| b.frame == Some(*n)));
+        let burst = rec.press_copy(i).and_then(|n| rec.bursts.iter().find(|b| b.frame == Some(n)));
         if let Some((b, hz)) = burst.and_then(|b| Some((b, f64::from(b.carrier_hz?)))) {
             let half = f64::from(b.deviation_hz.unwrap_or(0.0)) + 14_000.0;
             let r = Rect::from_x_y_ranges(band.x(hz - half, rect)..=band.x(hz + half, rect).max(band.x(hz - half, rect) + 12.0), top..=bottom);

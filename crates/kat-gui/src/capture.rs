@@ -512,6 +512,7 @@ fn side(ui: &mut Ui, doc: &mut Doc, library: &Library, p: &Palette, go: &mut Opt
                 ui.label(match f.check {
                     Some(true) => "Holds",
                     Some(false) => "Fails",
+                    None if kat_core::protocols::has_checksum(&f.protocol) => "Not in this frame",
                     None => "This protocol has none",
                 });
                 ui.end_row();

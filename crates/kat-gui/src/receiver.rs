@@ -537,7 +537,7 @@ pub fn heard(ui: &mut Ui, p: &Palette, air: &Air, press: Option<usize>, state: S
         label(ui, "Protocol");
         ui.label(&f.protocol);
         ui.end_row();
-        let burst = press.and_then(|i| rec.presses[i].frames.first()).and_then(|n| rec.bursts.iter().find(|b| b.frame == Some(*n)));
+        let burst = press.and_then(|i| rec.press_copy(i)).and_then(|n| rec.bursts.iter().find(|b| b.frame == Some(n)));
         if let Some(b) = burst {
             if let Some(hz) = b.carrier_hz {
                 label(ui, "Carrier");
