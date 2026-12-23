@@ -430,6 +430,7 @@ fn what_a_radio_hears_is_shown_and_can_be_looked_at() {
     let mut h = start_with(Start { dir: Some(dir.join("data")), recordings: Some(dir.join("recordings")), radio, ..Start::default() });
     assert_eq!(h.state().screen, Screen::Live, "without a file it starts with the radio");
     listen(&mut h);
+    assert_eq!(h.state().radio.wanted, "", "the radio to use next time is still the last real one");
     {
         let s = h.state().radio.shared();
         let rec = s.air.live.recording();

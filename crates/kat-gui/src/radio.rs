@@ -388,8 +388,14 @@ impl Radio {
     /// Use the radio `i` of the found ones.
     pub fn choose(&mut self, i: usize) {
         self.chosen = i;
-        let name = self.shared().found.as_ref().and_then(|f| f.get(i).map(Choice::name));
-        self.wanted = name.unwrap_or_default();
+        self.remember();
+    }
+
+    /// The chosen radio is the one to use next time. A recording that is played is not.
+    fn remember(&mut self) {
+        if let Some(radio @ Choice::Radio(_)) = self.choice() {
+            self.wanted = radio.name();
+        }
     }
 
     /// Once radios have been looked for: the one used last, if it is there.
@@ -431,7 +437,7 @@ impl Radio {
             }
             State::Off => {
                 if let Some(choice) = self.choice() {
-                    self.wanted = choice.name();
+                    self.remember();
                     self.shared().state = State::Starting;
                     self.send(Command::Start(choice, self.tuning.clone()));
                 }
