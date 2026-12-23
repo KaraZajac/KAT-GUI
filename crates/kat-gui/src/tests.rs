@@ -5,7 +5,7 @@ use crate::radio::{How, State};
 use crate::receiver::{Sight, CLOSE_US};
 use crate::session::measure;
 use eframe::egui;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use egui_kittest::Harness;
 use kat_core::capture::{Capture, OnAir, RfModulation, StoredLevelDuration};
 use std::path::{Path, PathBuf};
@@ -312,6 +312,19 @@ fn frame_times() {
         h.run_steps(20);
         println!("{screen}, {button}: {:.1} ms a frame", since.elapsed().as_secs_f64() * 50.0);
     }
+    for (screen, there) in [(Screen::Analysis, "Pulse widths"), (Screen::Reverse, "Bits that make no sense")] {
+        let since = Instant::now();
+        h.state_mut().screen = screen;
+        h.step();
+        while h.query_by_label(there).is_none() && since.elapsed() < Duration::from_secs(60) {
+            std::thread::sleep(Duration::from_millis(5));
+            h.step();
+        }
+        println!("{screen:?}: there after {:.0} ms", since.elapsed().as_secs_f64() * 1e3);
+        let since = Instant::now();
+        h.run_steps(20);
+        println!("{screen:?}: {:.1} ms a frame", since.elapsed().as_secs_f64() * 50.0);
+    }
 }
 
 /// `presses` presses of a CAME-like remote, one a second, as an IQ recording: on-off keyed, 40 kHz above
@@ -336,6 +349,210 @@ fn played(dir: &Path, presses: u32) -> PathBuf {
     let path = dir.join("fob_433920000Hz_250000sps.cs8");
     std::fs::write(&path, bytes).unwrap();
     path
+}
+
+/// The lines of the frames on Remotes.
+fn rows(h: &Harness<'static, App>) -> Vec<String> {
+    h.query_all_by_role(egui::Role::Row).filter_map(|r| r.accesskit_node().label()).collect()
+}
+
+/// What is told to the user at the top.
+fn told(h: &Harness<'static, App>, with: &str) -> String {
+    h.query_by_label_contains(with).and_then(|n| n.accesskit_node().label().or(n.value())).unwrap_or_else(|| panic!("{with:?} is not told"))
+}
+
+#[test]
+fn remotes_are_named_kept_and_found_again() {
+    let dir = temp("remotes");
+    let _ = std::fs::remove_dir_all(&dir);
+    let (file, data) = (made(&dir, 3), dir.join("data"));
+    let mut h = start(vec![file], Some(data.clone()));
+    click(&mut h, "Remotes");
+    assert_eq!(rows(&h), ["1, Press, -, 5A 0000", "2, Press, -, 5A 0001", "3, Press, -, 5A 0010"]);
+    assert!(h.query_by_label("CAME, CAME").is_some() && h.query_by_label("in made.sub").is_some() && h.query_by_label("12 bits, 4 times a press").is_some());
+    // From press to press, and to the pulses of one.
+    click(&mut h, "2, Press, -, 5A 0001");
+    h.key_press(egui::Key::ArrowDown);
+    h.run_steps(2);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(2);
+    assert_eq!((h.state().screen, h.state().docs[0].press()), (Screen::Capture, Some(2)));
+    h.state_mut().docs[0].go_to(1);
+    h.run_steps(2);
+    click(&mut h, "Remotes");
+    let chosen = |h: &Harness<'static, App>| h.query_all_by_role(egui::Role::Row).position(|r| r.accesskit_node().toggled() == Some(egui::accesskit::Toggled::True) || r.accesskit_node().is_selected() == Some(true));
+    assert_eq!(chosen(&h), Some(1), "the press that was on screen in Capture");
+    assert!(!h.state().library.is_kept(&h.state().library.remotes[0].key()) && !data.join("data/remotes").exists());
+    // A name keeps it. Enter ends the typing, and does not lead to Capture.
+    h.get_by_label("Name this remote").focus();
+    h.run_steps(2);
+    h.get_by_label("Name this remote").type_text("Garage door");
+    h.run_steps(2);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(2);
+    assert!(h.state().screen == Screen::Remotes && h.query_by_label("Garage door, CAME").is_some() && h.query_by_label("Keep").is_none());
+    h.get_by_label("Notes").focus();
+    h.run_steps(2);
+    h.get_by_label("Notes").type_text("The left one");
+    h.run_steps(2);
+    click(&mut h, "Create report");
+    let text = std::fs::read_to_string(told(&h, "Report saved to ").strip_prefix("Report saved to ").unwrap()).unwrap();
+    assert!(text.starts_with("Garage door\n===") && text.contains("Frame      12 bits, 4 times a press") && text.contains("\n2      Press   -        5A 0001  -      made.sub, 0.99 s\n") && text.ends_with("Notes\nThe left one\n"), "{text}");
+    // It stays when its recording is closed, and opens it again.
+    click(&mut h, "Close made.sub");
+    assert!(h.state().docs.is_empty() && rows(&h).len() == 3);
+    click(&mut h, "3, Press, -, 5A 0010");
+    click(&mut h, "Open waveform");
+    settle(&mut h);
+    assert_eq!((h.state().screen, h.state().docs.len(), h.state().docs[0].press()), (Screen::Capture, 1, Some(2)));
+    assert!(h.query_by_label("Garage door").is_some(), "Capture tells whose press it is");
+    until(&mut h, "the remote was not written", &|a| !a.library.has_unsaved());
+    drop(h);
+    // The next time, without a recording, and with the file gone.
+    std::fs::remove_file(dir.join("made.sub")).unwrap();
+    let mut h = start(vec![], Some(data.clone()));
+    until(&mut h, "the kept remotes were not read", &|a| !a.is_busy());
+    click(&mut h, "Remotes");
+    assert!(h.query_by_label("Garage door, CAME").is_some() && rows(&h).len() == 3);
+    click(&mut h, "Open waveform");
+    assert!(told(&h, "made.sub is not there any more").len() > 30 && h.state().screen == Screen::Remotes);
+    click(&mut h, "Forget");
+    click(&mut h, "Forget it");
+    assert!(h.query_by_label("No remote was heard yet").is_some() && std::fs::read_dir(data.join("remotes")).unwrap().count() == 0);
+    drop(h);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_folder_of_recordings_is_imported() {
+    let dir = temp("import");
+    let _ = std::fs::remove_dir_all(&dir);
+    let folder = dir.join("folder");
+    made(&folder, 2);
+    rolling(&folder.join("more"));
+    std::fs::write(folder.join("broken.sub"), "Filetype: nothing").unwrap();
+    std::fs::write(folder.join("readme.txt"), "No recording").unwrap();
+    let mut h = start(vec![], Some(dir.join("data")));
+    click(&mut h, "Remotes");
+    h.state_mut().library.import(vec![folder.clone()]);
+    until(&mut h, "still importing", &|a| !a.is_busy());
+    let words = told(&h, "Read 3 recordings");
+    assert!(words.starts_with("Read 3 recordings: 1 remote, 1 new. One did not open: broken.sub. "), "{words}");
+    assert!(h.query_by_label("CAME, CAME").is_some() && rows(&h).len() == 2 && h.state().docs.is_empty());
+    // Once more: nothing new, and nothing twice.
+    h.state_mut().library.import(vec![folder.join("made.sub")]);
+    until(&mut h, "still importing", &|a| !a.is_busy());
+    assert!(told(&h, "Read 1 recording:").ends_with("1 remote, 0 new.") && rows(&h).len() == 2);
+    until(&mut h, "the remote was not written", &|a| !a.library.has_unsaved());
+    drop(h);
+    assert_eq!(std::fs::read_dir(dir.join("data/remotes")).unwrap().count(), 1);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_remote_the_radio_hears_gets_a_name() {
+    let dir = temp("heard");
+    let _ = std::fs::remove_dir_all(&dir);
+    let radio = How { play: Some(played(&dir, 3)), speed: f64::INFINITY, discover: no_radio };
+    let mut h = start_with(Start { dir: Some(dir.join("data")), recordings: Some(dir.join("recordings")), radio, ..Start::default() });
+    listen(&mut h);
+    click(&mut h, "Remotes");
+    until(&mut h, "the remote is not listed", &|a| !a.library.remotes.is_empty());
+    assert_eq!(rows(&h).len(), 3);
+    assert!(h.query_by_label_contains("in Heard live on ").is_some());
+    click(&mut h, "Open waveform");
+    assert!(h.state().screen == Screen::Capture && h.state().docs.len() == 1);
+    click(&mut h, "Remotes");
+    assert_eq!((h.state().library.remotes.len(), rows(&h).len()), (1, 3), "the look at it is no second recording");
+    click(&mut h, "Keep");
+    assert!(h.query_by_label("Keep").is_none() && h.query_by_label("Forget").is_some());
+    h.get_by_label("Name this remote").focus();
+    h.run_steps(2);
+    h.get_by_label("Name this remote").type_text("Front gate");
+    h.run_steps(2);
+    click(&mut h, "Live");
+    assert!(h.query_by_label("Front gate").is_some(), "Live tells whose press it is");
+    until(&mut h, "the remote was not written", &|a| !a.library.has_unsaved());
+    drop(h);
+    let mut h = start(vec![], Some(dir.join("data")));
+    until(&mut h, "the kept remotes were not read", &|a| !a.is_busy());
+    click(&mut h, "Remotes");
+    assert!(rows(&h).len() == 3 && h.query_by_label("Front gate, CAME").is_some());
+    click(&mut h, "Open waveform");
+    assert!(told(&h, "no recording of it was saved").starts_with("The radio heard"));
+    drop(h);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// `KAT_OPEN=<file> KAT_GUI_SHOTS=<folder>`: draw every screen with that recording.
+#[test]
+#[ignore = "draws what KAT_OPEN holds"]
+fn screens_of() {
+    let Some(file) = std::env::var_os("KAT_OPEN").map(PathBuf::from) else { return };
+    let stem = file.file_stem().unwrap().to_string_lossy().into_owned();
+    let mut h = start(vec![file], None);
+    for screen in [Screen::Capture, Screen::Session, Screen::Analysis, Screen::Reverse, Screen::Remotes] {
+        h.state_mut().screen = screen;
+        h.run_steps(20);
+        std::thread::sleep(Duration::from_millis(400));
+        h.run_steps(10);
+        shot(&mut h, &format!("{stem}-{}", format!("{screen:?}").to_lowercase()));
+    }
+}
+
+/// `KAT_OPEN=<folder>`: import every recording in it, and time the Remotes screen with all of them.
+#[test]
+#[ignore = "reads what KAT_OPEN holds"]
+fn a_whole_library() {
+    let Some(folder) = std::env::var_os("KAT_OPEN").map(PathBuf::from) else { return };
+    let dir = temp("library");
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut h = start(vec![], Some(dir.clone()));
+    h.state_mut().screen = Screen::Remotes;
+    let since = Instant::now();
+    h.state_mut().library.import(vec![folder]);
+    while h.state().library.importing().is_some() {
+        std::thread::sleep(Duration::from_millis(30));
+        h.step();
+    }
+    println!("{} ({:.1} s)", told(&h, "Read "), since.elapsed().as_secs_f64());
+    let time = |h: &mut Harness<'static, App>, what: &str| {
+        let since = Instant::now();
+        h.run_steps(20);
+        println!("{what}: {:.1} ms a frame", since.elapsed().as_secs_f64() * 50.0);
+    };
+    time(&mut h, "all of them");
+    let remotes = &h.state().library.remotes;
+    let many = (0..remotes.len()).max_by_key(|&i| remotes[i].order().len()).unwrap();
+    println!("the most presses: {} {}", remotes[many].order().len(), remotes[many].protocol);
+    for r in remotes {
+        let (all, listed) = (r.sources.iter().map(|s| s.presses.len()).sum::<usize>(), r.order().len());
+        let as_sent = r.sources.iter().flat_map(|s| &s.presses).filter(|p| p.as_sent).count();
+        // Bits that stay the same while the counter moves are not the frame's.
+        let presses: Vec<_> = r.order().into_iter().filter_map(|at| r.get(at)).collect();
+        let still = presses.windows(2).filter(|w| w[0].is_like(w[1]) && w[0].counter != w[1].counter && w[0].frame == w[1].frame).count();
+        if still > 0 {
+            println!("STILL {}|{still} of {}|{:?}", r.protocol, presses.len(), presses.iter().take(4).collect::<Vec<_>>());
+        }
+        println!("REMOTE {}|{} recordings|{all} presses|{listed} listed|{as_sent} as sent|{}|{}|{} pulses|{}", r.protocol, r.sources.len(), r.how.signal, r.how.coding, r.how.burst.len(), crate::library::frame(&r.how));
+    }
+    let key = remotes[many].key();
+    h.state_mut().desk.choose(key, None);
+    time(&mut h, "the one with the most presses");
+    let since = Instant::now();
+    h.state_mut().library.save(true).unwrap();
+    println!("written in {:.0} ms", since.elapsed().as_secs_f64() * 1e3);
+    let sizes: Vec<u64> = std::fs::read_dir(dir.join("remotes")).unwrap().flatten().map(|f| f.metadata().unwrap().len()).collect();
+    println!("{} files, {} KB, the largest {} KB", sizes.len(), sizes.iter().sum::<u64>() / 1024, sizes.iter().max().unwrap() / 1024);
+    let since = Instant::now();
+    let mut h = start(vec![], Some(dir.clone()));
+    while h.state().is_busy() {
+        std::thread::sleep(Duration::from_millis(2));
+        h.step();
+    }
+    println!("read again in {:.0} ms", since.elapsed().as_secs_f64() * 1e3);
+    drop(h);
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 /// Go on until `done`, for a minute at most.
@@ -556,6 +773,203 @@ fn an_unread_signal_is_on_the_other_screens() {
     }
 }
 
+/// A remote made up here, that no decoder reads: 37 bits of a wide or a narrow pulse, three times over, one bit
+/// unlike in the last; between noise, after a press of a CAME-like one.
+fn unknown(dir: &Path) -> PathBuf {
+    let known = std::fs::read_to_string(made(dir, 1)).unwrap();
+    let mut raw: Vec<i64> = known.lines().filter_map(|l| l.strip_prefix("RAW_Data: ")).flat_map(|l| l.split(' ').map(|w| w.parse().unwrap()).collect::<Vec<i64>>()).collect();
+    let mut seed = 11u32;
+    let mut noise = |raw: &mut Vec<i64>| {
+        for i in 0..900 {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            raw.push(if i % 2 == 0 { 1 } else { -1 } * (60 + i64::from(seed >> 8) % 900));
+        }
+    };
+    noise(&mut raw);
+    for last in [0, 0, 1u64] {
+        let bits = 0x125A_93C7u64 << 6 ^ 0x15 ^ last;
+        raw.extend((0..37).rev().flat_map(|i| if bits >> i & 1 == 1 { [850, -250] } else { [310, -790] }));
+        raw.push(-9_000);
+    }
+    noise(&mut raw);
+    let path = dir.join("unknown.sub");
+    let lines: Vec<String> = raw.chunks(400).map(|c| format!("RAW_Data: {}", c.iter().map(i64::to_string).collect::<Vec<_>>().join(" "))).collect();
+    std::fs::write(&path, format!("Filetype: Flipper SubGhz RAW File\nVersion: 1\nFrequency: 433920000\nPreset: FuriHalSubGhzPresetOok650Async\nProtocol: RAW\n{}\n", lines.join("\n"))).unwrap();
+    path
+}
+
+#[test]
+fn a_press_and_an_unread_signal_are_analysed() {
+    let dir = temp("analysis");
+    let mut h = start(vec![unknown(&dir)], Some(dir.clone()));
+    settle(&mut h);
+    click(&mut h, "Analysis");
+    // What is in view in Capture: the press.
+    assert!(h.query_by_label("Bursts of this press").is_some() && h.query_by_label("320.0 µs").is_some());
+    assert!(h.query_by_label("CAME, 320 / 640 µs, Fits, check holds").or(h.query_by_label("CAME, 320 / 640 µs, Fits")).is_some());
+    // The other one: its clock, its coding, and which copies are alike.
+    click(&mut h, "Analyse 2: Not read");
+    h.run_steps(3);
+    assert!(h.query_by_label("Pulse width (PWM)").is_some() && h.query_by_label("37 bits").is_some());
+    let row = |h: &Harness<'static, App>, n: usize| h.query_all_by_role(egui::Role::Row).filter_map(|r| r.accesskit_node().label()).nth(n).unwrap();
+    assert!(row(&h, 0).ends_with("Not read, 37 bits") && row(&h, 1).ends_with("Same bits as 1") && row(&h, 2).ends_with("1 bit unlike 1"), "{} {} {}", row(&h, 0), row(&h, 1), row(&h, 2));
+    let third = row(&h, 2);
+    click(&mut h, &third);
+    assert_eq!(h.state().docs[0].burst, 2);
+    // It is the one in view in Capture now.
+    click(&mut h, "Waveform");
+    let view = h.state().docs[0].view;
+    assert_eq!(h.state().screen, Screen::Capture);
+    let part = h.state().docs[0].rec.starts[h.state().docs[0].rec.pulse_at(view.middle() as u64).unwrap()] as f64;
+    assert!(part > 1_000_000.0 && view.width < 60_000.0, "{view:?}");
+    click(&mut h, "Analysis");
+    // Any stretch, chosen in Session.
+    h.state_mut().docs[0].range = (0.0, 120_000.0);
+    h.run_steps(2);
+    click(&mut h, "Selected range");
+    h.run_steps(3);
+    assert!(h.query_by_label("Bursts in this stretch").is_some() && h.query_by_label("0.00 s to 0.12 s").is_some());
+    // All of it as text.
+    click(&mut h, "Analyse 2: Not read");
+    h.run_steps(3);
+    h.get_by_label("Notes").focus();
+    h.run_steps(2);
+    h.get_by_label("Notes").type_text("The gate at the back");
+    h.run_steps(2);
+    click(&mut h, "Create report");
+    let told = h.query_by_label_contains("Report saved to ").and_then(|n| n.accesskit_node().label().or(n.value())).unwrap();
+    let text = std::fs::read_to_string(told.strip_prefix("Report saved to ").unwrap()).unwrap();
+    for part in ["unknown.sub", "Not read, 37 bits", "Same bits as 1", "PULSE WIDTHS", "The gate at the back"] {
+        assert!(text.contains(part), "{part} is not in\n{text}");
+    }
+    drop(h);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Presses of a remote made up here that no decoder reads: a number of 16 bits, the button in 4, a count in 12 and
+/// 16 bits that depend on it all, in Manchester behind a wake-up and a pause, three times a press.
+fn rolling(dir: &Path) -> PathBuf {
+    let mut raw: Vec<i64> = Vec::new();
+    let mut put = |level: bool, us: i64| match raw.last_mut() {
+        Some(last) if (*last > 0) == level => *last += if level { us } else { -us },
+        _ => raw.push(if level { us } else { -us }),
+    };
+    put(false, 300_000);
+    for (press, button) in [1u64, 2, 4, 1, 2, 4, 1, 2, 4, 1, 2, 4].into_iter().enumerate() {
+        let front = 0x9C5E << 16 | button << 12 | (0x3FA + press as u64);
+        // As good as random, as an encrypted part is.
+        let mix = [(30, 0xBF58_476D_1CE4_E5B9u64), (27, 0x94D0_49BB_1331_11EB)].iter().fold(front, |x, (n, k)| (x ^ x >> n).wrapping_mul(*k)) >> 48;
+        for _ in 0..3 {
+            for (bits, count) in [(0xAAA, 12), (1 << 48 | front << 16 | mix, 49)] {
+                for i in (0..count).rev() {
+                    let one = bits >> i & 1 == 1;
+                    put(one, 410);
+                    put(!one, 410);
+                }
+                put(false, if count == 12 { 4_100 } else { 26_000 });
+            }
+        }
+        put(false, 1_400_000);
+    }
+    let words: Vec<String> = raw.iter().map(i64::to_string).collect();
+    let lines: Vec<String> = words.chunks(400).map(|c| format!("RAW_Data: {}", c.join(" "))).collect();
+    std::fs::create_dir_all(dir).unwrap();
+    let path = dir.join("rolling.sub");
+    std::fs::write(&path, format!("Filetype: Flipper SubGhz RAW File\nVersion: 1\nFrequency: 433920000\nPreset: FuriHalSubGhzPresetOok650Async\nProtocol: RAW\n{}\n", lines.join("\n"))).unwrap();
+    path
+}
+
+/// An unknown signal taken apart: read without help, a field picked and named, a setting spoiled and put back,
+/// everything kept for the next time, and exported.
+#[test]
+fn an_unknown_signal_is_taken_apart() {
+    let dir = temp("reverse");
+    let file = rolling(&dir);
+    let mut h = start(vec![file.clone()], Some(dir.clone()));
+    settle(&mut h);
+    assert!(h.state().docs[0].rec.presses.is_empty(), "no decoder reads it");
+    click(&mut h, "Reverse");
+    h.run_steps(5);
+    let label = |h: &Harness<'static, App>, text: &str| h.query_all_by_label(text).next().is_some();
+    for text in ["36 bursts, 12 signals", "These settings fit the signal.", "after the 4.1 ms pause"] {
+        assert!(label(&h, text), "{text} is not among {:?}", h.query_all_by_role(egui::Role::Label).map(|n| n.value()).collect::<Vec<_>>());
+    }
+    // What the bits do was found: they stay, they count, they change.
+    assert!(h.query_all_by_label("Field Same").count() >= 1 && label(&h, "Field Counts") && h.query_all_by_label("Field Changes").count() >= 1);
+    click(&mut h, "Field Counts");
+    assert!(h.query_by_label_contains("count up by 1 from press to press").is_some(), "{:?}", h.query_all_by_label_contains("press").map(|n| n.accesskit_node().label().or(n.value())).collect::<Vec<_>>());
+    // Drag across bits 22 to 33 of any burst: the count.
+    let across = h.get_by_label("Every burst").rect();
+    let at = |bit: f32| egui::pos2(across.left() + across.width() * bit / 49.0, across.top() + 20.0);
+    h.drag_at(at(21.5));
+    h.run_steps(2);
+    h.hover_at(at(27.0));
+    h.run_steps(2);
+    h.drop_at(at(32.5));
+    h.run_steps(3);
+    assert!(label(&h, "Bits 22 to 33") && label(&h, "12 different values in 12 signals"));
+    let row = |h: &Harness<'static, App>, n: usize| h.query_all_by_role(egui::Role::Row).filter_map(|r| r.accesskit_node().label()).nth(n).unwrap();
+    assert!(row(&h, 0).ends_with("3FA") && row(&h, 11).is_empty() || row(&h, 1).ends_with("3FB"), "{} {}", row(&h, 0), row(&h, 1));
+    h.get_by_label("Name this field").focus();
+    h.run_steps(2);
+    h.get_by_label("Name this field").type_text("count");
+    h.run_steps(2);
+    click(&mut h, "Add field");
+    assert!(label(&h, "Field count") && label(&h, "Rename"));
+    // The wrong line code is seen to be wrong, and the way back is one click.
+    click(&mut h, "A long pulse is 1");
+    assert!(!label(&h, "These settings fit the signal."));
+    click(&mut h, "Start over");
+    assert!(label(&h, "These settings fit the signal."));
+    click(&mut h, "Swap 0 and 1");
+    click(&mut h, "Field count");
+    assert!(row(&h, 0).ends_with("C05"), "{}", row(&h, 0));
+    click(&mut h, "Export the bits");
+    let told = h.query_by_label_contains("The bits are in ").and_then(|n| n.accesskit_node().label().or(n.value())).unwrap();
+    let text = std::fs::read_to_string(told.strip_prefix("The bits are in ").unwrap()).unwrap();
+    let lines: Vec<&str> = text.lines().collect();
+    assert!(lines.len() == 37 && lines[0] == "press,button,burst,starts_s,bits,count" && lines[1].ends_with(",C05") && lines[4].starts_with("2,Not read,1,"), "{}", &text[..300]);
+    // The notes are written once the hand has rested.
+    until(&mut h, "the notes were not written", &|a| !a.docs[0].unsaved());
+    drop(h);
+    // The next time it is as it was left.
+    let mut h = start(vec![file], Some(dir.clone()));
+    settle(&mut h);
+    click(&mut h, "Reverse");
+    h.run_steps(5);
+    click(&mut h, "Field count");
+    assert!(row(&h, 0).ends_with("C05"));
+    // Where a bit is in the signal.
+    let across = h.get_by_label("Every burst").rect();
+    double_click(&mut h, egui::pos2(across.left() + across.width() * 0.5, across.top() + 3.0));
+    assert_eq!(h.state().screen, Screen::Capture);
+    let view = h.state().docs[0].view;
+    assert!(view.width <= 12_000.0 && (300_000.0..400_000.0).contains(&view.middle()), "{view:?}");
+    drop(h);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn nothing_to_analyse_is_said() {
+    let dir = temp("nothing");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("noise.sub");
+    let mut seed = 3u32;
+    let raw: Vec<String> = (0..2_000).map(|i| {
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        (if i % 2 == 0 { 1 } else { -1 } * (60 + i64::from(seed >> 8) % 900)).to_string()
+    }).collect();
+    std::fs::write(&path, format!("Filetype: Flipper SubGhz RAW File\nVersion: 1\nFrequency: 433920000\nPreset: FuriHalSubGhzPresetOok650Async\nProtocol: RAW\nRAW_Data: {}\n", raw.join(" "))).unwrap();
+    let mut h = start(vec![path], None);
+    settle(&mut h);
+    click(&mut h, "Analysis");
+    h.run_steps(5);
+    // Noise is measured as the whole recording: it keeps no clock, and no protocol sends like it.
+    assert!(h.query_all_by_label("Whole recording").count() >= 1 && h.query_by_label("Not clear").is_some());
+    drop(h);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 #[test]
 fn the_receivers_settings_are_kept() {
     let dir = temp("tuning");
@@ -660,8 +1074,16 @@ fn shots() {
         shot(&mut h, &format!("capture-burst-{flavour}"));
         h.state_mut().screen = Screen::Session;
         shot(&mut h, &format!("session-pulses-{flavour}"));
+        h.state_mut().screen = Screen::Analysis;
+        h.run_steps(3);
+        click(&mut h, "Analyse 1: Remote start");
+        h.run_steps(20);
+        shot(&mut h, &format!("analysis-{flavour}"));
+        h.state_mut().screen = Screen::Reverse;
+        h.run_steps(20);
+        shot(&mut h, &format!("reverse-{flavour}"));
         if iq {
-            h.state_mut().active = 1;
+            (h.state_mut().active, h.state_mut().screen) = (1, Screen::Session);
             h.run_steps(2);
             let since = Instant::now();
             while matches!(h.state().docs[1].spectrum, crate::doc::Spectrum::Working(_)) && since.elapsed() < Duration::from_secs(60) {
@@ -674,10 +1096,49 @@ fn shots() {
             shot(&mut h, &format!("session-{flavour}"));
             h.state_mut().screen = Screen::Capture;
             shot(&mut h, &format!("capture-iq-{flavour}"));
+            h.state_mut().screen = Screen::Analysis;
+            h.run_steps(20);
+            shot(&mut h, &format!("analysis-iq-{flavour}"));
+            h.state_mut().screen = Screen::Reverse;
+            h.run_steps(20);
+            shot(&mut h, &format!("reverse-iq-{flavour}"));
+        }
+        // A few more, as from an import.
+        h.state_mut().library.import(["honda/2019_honda_civic_ex_lock_x3_unlock_x2.sub", "stellantis-us/2019_chrysler_pacifica_ul2_l2_t2_rs2_sd2_sd2_p2_t2.sub", "suzuki/suzuki_ts002_unlock_lock_x10.sub"].into_iter().filter_map(library).collect());
+        until(&mut h, "still importing", &|a| !a.is_busy());
+        for (remote, name) in [("FCA7C7BF", "2016 Ford Escape"), ("B1B2F7CA", "2026 VW Amarok"), ("Honda", "2019 Honda Civic EX"), ("Fiat", "2019 Chrysler Pacifica"), ("Suzuki", "Suzuki key")] {
+            let library = &mut h.state_mut().library;
+            if let Some(i) = library.remotes.iter().position(|r| r.has(remote)) {
+                library.edit(i, |r| r.name = name.into());
+            }
+        }
+        (h.state_mut().active, h.state_mut().screen) = (0, Screen::Capture);
+        h.run_steps(2);
+        click(&mut h, "Dismiss");
+        click(&mut h, "Remotes");
+        shot(&mut h, &format!("remotes-{flavour}"));
+        click(&mut h, "Bits");
+        shot(&mut h, &format!("remotes-bits-{flavour}"));
+        click(&mut h, "Hex");
+        if iq {
+            click(&mut h, "2026 VW Amarok, Ford V3");
+            shot(&mut h, &format!("remotes-iq-{flavour}"));
         }
         if flavour == "mocha" {
             click(&mut h, "Latte");
         }
+    }
+    // A remote with every kind of field in its frame.
+    if let Some(file) = library("stellantis-us/2019_chrysler_pacifica_ul2_l2_t2_rs2_sd2_sd2_p2_t2.sub") {
+        let mut h = start(vec![file], None);
+        h.run_steps(5);
+        h.state_mut().library.edit(0, |r| r.name = "2019 Chrysler Pacifica".into());
+        click(&mut h, "Remotes");
+        shot(&mut h, "remotes-fields");
+        click(&mut h, "Latte");
+        click(&mut h, "Reverse");
+        h.run_steps(20);
+        shot(&mut h, "reverse-fields");
     }
     if let Some(play) = std::env::var_os("KAT_GUI_IQ").map(PathBuf::from) {
         let mut h = start(vec![], None);
@@ -704,7 +1165,7 @@ fn shots() {
     image::RgbaImage::from_raw(icon.width, icon.height, icon.rgba).unwrap().save(dir.join("icon.png")).unwrap();
     // The smallest window, a saved key, and nothing open.
     h.set_size(egui::vec2(960.0, 620.0));
-    for (screen, name) in [(Screen::Capture, "small-capture"), (Screen::Session, "small-session")] {
+    for (screen, name) in [(Screen::Capture, "small-capture"), (Screen::Session, "small-session"), (Screen::Analysis, "small-analysis"), (Screen::Reverse, "small-reverse"), (Screen::Remotes, "small-remotes")] {
         h.state_mut().screen = screen;
         shot(&mut h, name);
     }

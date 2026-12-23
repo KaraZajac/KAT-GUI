@@ -64,6 +64,22 @@ pub fn draw(painter: &Painter, rec: &Recording, view: &View, rect: Rect, color: 
     painter.add(Shape::line(points, Stroke::new(width, color)));
 }
 
+/// Draw a burst from end to end as a line in `rect`; its pulses (µs) are above 0 when on, below when off.
+pub fn outline(painter: &Painter, pulses: &[i32], rect: Rect, color: Color32) {
+    let total: f64 = pulses.iter().map(|d| f64::from(d.unsigned_abs())).sum::<f64>().max(1.0);
+    let x = |us: f64| rect.left() + (us / total) as f32 * rect.width();
+    let mut points = vec![rect.left_bottom()];
+    let mut at = 0.0;
+    for d in pulses {
+        let y = if *d > 0 { rect.top() } else { rect.bottom() };
+        points.push(Pos2::new(x(at), y));
+        at += f64::from(d.unsigned_abs());
+        points.push(Pos2::new(x(at), y));
+    }
+    points.push(rect.right_bottom());
+    painter.add(Shape::line(points, Stroke::new(1.2, color)));
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -2,6 +2,7 @@
 //! each remote on a time line that runs along, and two bursts up close.
 
 use crate::lanes::{self, Pick, NAMES, RULER};
+use crate::library::Library;
 use crate::radio::{Air, Radio, State};
 use crate::receiver::{self, Followed, Go, Sight, CLOSE_US, WINDOWS};
 use crate::theme::{body as text, bold, mono, Flavour, Palette};
@@ -19,14 +20,14 @@ const REMOTES: usize = 3;
 /// The height of a burst up close.
 const CLOSE: f32 = 104.0;
 
-pub fn show(ui: &mut Ui, radio: &mut Radio, sight: &mut Sight, p: &Palette, flavour: Flavour, into: Option<&PathBuf>) -> Option<Go> {
+pub fn show(ui: &mut Ui, radio: &mut Radio, sight: &mut Sight, library: &Library, p: &Palette, flavour: Flavour, into: Option<&PathBuf>) -> Option<Go> {
     let state = radio.shared().state;
     let mut go = None;
     Panel::right("live-side").exact_size(292.0).resizable(false).frame(egui::Frame::new().fill(p.mantle).inner_margin(Margin::same(16))).show(ui, |ui| {
         {
             let s = radio.shared();
             let press = sight.press(s.air.live.recording());
-            receiver::heard(ui, p, &s.air, press, state);
+            receiver::heard(ui, p, &s.air, press, state, library);
         }
         ui.add_space(8.0);
         go = receiver::side(ui, radio, sight, p, into, false);
@@ -41,7 +42,7 @@ pub fn show(ui: &mut Ui, radio: &mut Radio, sight: &mut Sight, p: &Palette, flav
         let air = &shared.air;
         let passed = f64::from(ui.input(|i| i.stable_dt).min(0.2));
         let view = sight.time(air, state == State::On, passed);
-        if let Some(pick) = lanes(ui, air, sight, p, flavour, &view, samples) {
+        if let Some(pick) = lanes(ui, air, sight, library, p, flavour, &view, samples) {
             sight.chosen = Some(pick.press);
             if pick.twice {
                 go = Some(Go::Capture(pick.press));
@@ -79,7 +80,8 @@ fn tools(ui: &mut Ui, radio: &Radio, sight: &mut Sight, p: &Palette) {
     });
 }
 
-fn lanes(ui: &mut Ui, air: &Air, sight: &mut Sight, p: &Palette, flavour: Flavour, view: &View, samples: bool) -> Option<Pick> {
+#[allow(clippy::too_many_arguments)]
+fn lanes(ui: &mut Ui, air: &Air, sight: &mut Sight, library: &Library, p: &Palette, flavour: Flavour, view: &View, samples: bool) -> Option<Pick> {
     let rec = air.live.recording();
     // The remotes heard within the time on screen, the latest first; a remote's lane stays while it is there.
     let mut remotes: Vec<_> = rec.remotes().into_iter().filter(|r| r.2.last().is_some_and(|&i| rec.presses[i].end_us as f64 > view.start)).collect();
@@ -147,8 +149,12 @@ fn lanes(ui: &mut Ui, air: &Air, sight: &mut Sight, p: &Palette, flavour: Flavou
     let chosen = sight.press(rec);
     let mut out = None;
     for ((protocol, number, presses), r) in remotes.iter().zip(&rows) {
-        let who = number.clone().unwrap_or_else(|| protocol.clone());
-        painter.text(Pos2::new(rect.left() + 16.0, r.center().y), Align2::LEFT_CENTER, who, crate::theme::mono_bold(13.0), p.text);
+        let place = Pos2::new(rect.left() + 16.0, r.center().y);
+        match library.name_of(protocol, number.as_deref(), &air.id) {
+            // Cut where the lane begins.
+            Some(name) => painter.with_clip_rect(Rect::from_min_max(r.min, Pos2::new(body.left() - 6.0, r.bottom()))).text(place, Align2::LEFT_CENTER, name, bold(13.0), p.text),
+            None => painter.text(place, Align2::LEFT_CENTER, number.as_ref().unwrap_or(protocol), crate::theme::mono_bold(13.0), p.text),
+        };
         out = out.or(lanes::presses(ui, &draw, p, rec, presses, view, body, *r, chosen));
     }
     out

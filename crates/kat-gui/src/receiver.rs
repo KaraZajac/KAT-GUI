@@ -1,6 +1,7 @@
 //! The receiver's panel beside the live screens, and how those screens look at what is heard.
 
 use crate::fall::{Fall, Look};
+use crate::library::Library;
 use crate::radio::{Air, Choice, Close, Demodulation, Radio, State, Tuning};
 use crate::theme::{body, bold, mono, mono_bold, primary, tag, warning, Flavour, Palette};
 use crate::time::View;
@@ -431,8 +432,8 @@ fn size(bytes: u64) -> String {
     if bytes >= 1 << 30 { format!("{:.2} GB", bytes as f64 / (1u64 << 30) as f64) } else { format!("{:.0} MB", bytes as f64 / (1u64 << 20) as f64) }
 }
 
-/// The press the screen tells about, in large.
-pub fn heard(ui: &mut Ui, p: &Palette, air: &Air, press: Option<usize>, state: State) {
+/// The press the screen tells about, in large. `library`: what the user calls its remote.
+pub fn heard(ui: &mut Ui, p: &Palette, air: &Air, press: Option<usize>, state: State, library: &Library) {
     let rec = air.live.recording();
     let Some(f) = press.and_then(|i| rec.press_frame(i)) else {
         ui.label(RichText::new(if state == State::On { "Listening" } else { "Nothing heard yet" }).font(bold(22.0)));
@@ -440,6 +441,9 @@ pub fn heard(ui: &mut Ui, p: &Palette, air: &Air, press: Option<usize>, state: S
         return;
     };
     ui.label(RichText::new(f.button_label()).font(bold(28.0)));
+    if let Some(name) = library.name_of(&f.protocol, f.remote().as_deref(), &air.id) {
+        ui.add(egui::Label::new(RichText::new(name).font(bold(16.0))).truncate());
+    }
     egui::Grid::new("heard").num_columns(2).spacing([14.0, 9.0]).min_row_height(22.0).show(ui, |ui| {
         let label = |ui: &mut Ui, text: &str| ui.label(RichText::new(text).color(p.subtext));
         if let Some(remote) = f.remote() {

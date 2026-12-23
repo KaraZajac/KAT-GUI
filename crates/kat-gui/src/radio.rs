@@ -203,6 +203,9 @@ pub struct Close {
 /// stopped and started again.
 pub struct Air {
     pub live: LiveRecording,
+    /// What tells this time of listening from others, and when it began.
+    pub id: String,
+    pub since: chrono::DateTime<chrono::Local>,
     /// How far the time line reaches (µs), and when that was.
     pub now_us: u64,
     pub now_at: Instant,
@@ -216,7 +219,9 @@ pub struct Air {
 
 impl Air {
     fn new(frequency: u32) -> Self {
-        Self { live: LiveRecording::new("Live", frequency), now_us: 0, now_at: Instant::now(), rows: None, tuned_hz: None, close: VecDeque::new(), sessions: Vec::new() }
+        let since = chrono::Local::now();
+        let id = format!("live {}", since.format("%Y-%m-%d %H:%M:%S%.6f"));
+        Self { live: LiveRecording::new("Live", frequency), id, since, now_us: 0, now_at: Instant::now(), rows: None, tuned_hz: None, close: VecDeque::new(), sessions: Vec::new() }
     }
 
     /// Where receive session `id` starts on the time line; a new one starts now.

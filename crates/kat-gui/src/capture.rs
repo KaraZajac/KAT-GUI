@@ -3,6 +3,7 @@
 
 use crate::doc::Doc;
 use crate::lanes::{self, cell, NAMES, RULER};
+use crate::library::Library;
 use crate::session;
 use crate::theme::{body, bold, facts, mono, mono_bold, tag, warning, Palette};
 use crate::time::{length, seconds, View};
@@ -19,12 +20,12 @@ const LANE: f32 = 44.0;
 /// Room for the whole session under the lanes.
 const OVERVIEW: f32 = 118.0;
 
-pub fn show(ui: &mut Ui, doc: &mut Doc, p: &Palette) {
+pub fn show(ui: &mut Ui, doc: &mut Doc, library: &Library, p: &Palette) {
     Panel::right("capture-side")
         .exact_size(292.0)
         .resizable(false)
         .frame(egui::Frame::new().fill(p.mantle).inner_margin(Margin::same(16)))
-        .show(ui, |ui| side(ui, doc, p));
+        .show(ui, |ui| side(ui, doc, library, p));
     CentralPanel::default().frame(egui::Frame::new().fill(p.base)).show(ui, |ui| {
         if doc.rec.kind == Kind::Key {
             saved_key(ui, doc, p);
@@ -405,11 +406,14 @@ fn painter_tick(ui: &Ui, p: &Palette, at: Rect, on: bool) {
 }
 
 /// The press in view, all presses, and the notes.
-fn side(ui: &mut Ui, doc: &mut Doc, p: &Palette) {
+fn side(ui: &mut Ui, doc: &mut Doc, library: &Library, p: &Palette) {
     let press = doc.press();
     match press.and_then(|i| doc.rec.press_frame(i).cloned()) {
         Some(f) => {
             ui.label(RichText::new(f.button_label()).font(bold(28.0)));
+            if let Some(name) = library.name_of(&f.protocol, f.remote().as_deref(), doc.id()) {
+                ui.add(egui::Label::new(RichText::new(name).font(bold(16.0))).truncate());
+            }
             egui::Grid::new("press").num_columns(2).spacing([14.0, 9.0]).min_row_height(22.0).show(ui, |ui| {
                 let label = |ui: &mut Ui, text: &str| ui.label(RichText::new(text).color(p.subtext));
                 if let Some(remote) = f.remote() {

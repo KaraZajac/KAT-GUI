@@ -17,9 +17,11 @@ In `crates/kat-gui/src`:
 
 | Files | What they are |
 |---|---|
-| `live.rs`, `waterfall.rs`, `session.rs`, `capture.rs` | One module per screen |
+| `live.rs`, `waterfall.rs`, `session.rs`, `capture.rs`, `analysis.rs`, `reverse.rs`, `remotes.rs` | One module per screen |
 | `radio.rs`, `playback.rs` | The radio, on threads of its own: finding, starting and tuning it, and what it hears, kept for the screens (`Shared`). A recording played as a radio |
 | `receiver.rs`, `fall.rs` | What the two live screens share: the panel on the right, and the moving picture of the spectrum |
+| `widths.rs`, `bench.rs` | Analysis: how many pulses there are of each length. Reverse: a signal and the rules it is read by |
+| `library.rs` | Remotes: every remote that was heard, those that are kept, and importing recordings |
 | `lanes.rs`, `wave.rs`, `time.rs`, `theme.rs` | What all screens share: lanes, the carrier's line, the stretch of time on screen, colours and fonts |
 | `doc.rs`, `notes.rs` | An open recording and how it is being looked at; what the user writes about it |
 | `app.rs` | Which recordings are open, which screen is shown, opening files |
@@ -38,11 +40,15 @@ ln -s /path/to/KAT-Recordings IMPORTS
 ```
 
 The interface is tested without a window, and without a radio: a recording is played instead, and none that is
-plugged in is touched. Three tools are kept among the tests:
+plugged in is touched. A few tools are kept among the tests:
 
 ```
 # Draw the screens into a folder, to look at or for the README
 KAT_GUI_SHOTS=/tmp/shots KAT_GUI_IQ=/path/to/recording.C16 cargo test shots -- --ignored
+# Draw every screen with one recording
+KAT_GUI_SHOTS=/tmp/shots KAT_OPEN=/path/to/recording.sub cargo test screens_of -- --ignored
+# Import a folder of recordings into Remotes, and what it finds
+KAT_OPEN=/path/to/folder cargo test --release a_whole_library -- --ignored --nocapture
 # How long one drawing of each screen takes with a recording
 KAT_OPEN=/path/to/recording.sub cargo test frame_times -- --ignored --nocapture
 # Listen with the radio that is plugged in: two frequencies, a recording, and whether samples are lost

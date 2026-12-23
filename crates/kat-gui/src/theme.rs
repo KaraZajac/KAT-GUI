@@ -251,12 +251,112 @@ pub fn warning(ui: &mut Ui, p: &Palette, text: &str) {
     });
 }
 
+/// A button as wide as there is room, its words in the middle.
+pub fn wide(ui: &mut Ui, on: bool, button: Button, height: f32) -> Response {
+    let size = egui::vec2(ui.available_width(), height);
+    ui.allocate_ui_with_layout(size, egui::Layout::centered_and_justified(egui::Direction::LeftToRight), |ui| ui.add_enabled(on, button)).inner
+}
+
+/// A panel of its own among others on a screen, `height` tall.
+pub fn card(ui: &mut Ui, p: &Palette, height: f32, add: impl FnOnce(&mut Ui)) {
+    egui::Frame::new().fill(p.mantle).corner_radius(12.0).inner_margin(egui::Margin::same(16)).show(ui, |ui| {
+        ui.set_min_height((height - 32.0).max(0.0));
+        ui.set_max_height((height - 32.0).max(0.0));
+        ui.set_width(ui.available_width());
+        ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+            ui.spacing_mut().item_spacing.y = 8.0;
+            add(ui);
+        });
+    });
+}
+
+/// A button that shows and hides what is drawn in `color`; whether it was clicked.
+pub fn toggle(ui: &mut Ui, p: &Palette, name: &str, color: Color32, on: bool) -> bool {
+    let button = ui.add(Button::new(format!("     {name}")));
+    button.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, on, name));
+    let mark = egui::Rect::from_center_size(button.rect.left_center() + egui::vec2(17.0, 0.0), egui::vec2(10.0, 10.0));
+    ui.painter().rect(mark, 3.0, if on { color } else { p.base }, Stroke::new(2.0, color), egui::StrokeKind::Inside);
+    button.clicked()
+}
+
+/// One of several choices side by side; the one that was clicked.
+pub fn choice(ui: &mut Ui, p: &Palette, names: &[String], on: usize) -> Option<usize> {
+    let mut picked = None;
+    egui::Frame::new().fill(p.crust).corner_radius(9.0).inner_margin(3.0).show(ui, |ui| {
+        ui.spacing_mut().item_spacing.x = 2.0;
+        ui.spacing_mut().button_padding.y = 4.0;
+        ui.spacing_mut().interact_size.y = 26.0;
+        // From left to right, also at the right end of a line.
+        let mut order: Vec<(usize, &String)> = names.iter().enumerate().collect();
+        if ui.layout().prefer_right_to_left() {
+            order.reverse();
+        }
+        for (i, name) in order {
+            let button = Button::selectable(i == on, name.as_str()).fill(if i == on { p.surface0 } else { p.crust }).stroke(Stroke::NONE);
+            if ui.add(button).clicked() {
+                picked = Some(i);
+            }
+        }
+    });
+    picked
+}
+
+/// A cell of a [`table`]: its words, and whether they are figures.
+pub type Cell = (String, bool);
+
+/// Rows under a heading each, in columns with these shares of the width. The rows can be clicked when there
+/// is a `chosen` one. The row that was clicked.
+pub fn table(ui: &mut Ui, p: &Palette, id: &str, columns: &[(&str, f32)], rows: usize, chosen: Option<usize>, row: impl Fn(usize) -> (Vec<Cell>, Option<Color32>)) -> Option<usize> {
+    const TALL: f32 = 32.0;
+    let place = |rect: egui::Rect, i: usize| {
+        let before: f32 = columns[..i].iter().map(|c| c.1).sum();
+        let left = rect.left() + 10.0 + before * (rect.width() - 20.0);
+        egui::Rect::from_min_max(egui::pos2(left, rect.top()), egui::pos2(left + columns[i].1 * (rect.width() - 20.0) - 8.0, rect.bottom()))
+    };
+    let (head, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 24.0), egui::Sense::hover());
+    for (i, (name, _)) in columns.iter().enumerate() {
+        ui.painter_at(head).text(place(head, i).left_center(), egui::Align2::LEFT_CENTER, name, body(13.0), p.subtext);
+    }
+    ui.painter().hline(head.x_range(), head.bottom(), Stroke::new(1.0, p.surface0));
+    ui.add_space(3.0);
+    let mut clicked = None;
+    ui.scope(|ui| {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        egui::ScrollArea::vertical().id_salt(id).auto_shrink([false, false]).show_rows(ui, TALL, rows, |ui, shown| {
+            for i in shown {
+                let sense = if chosen.is_some() { egui::Sense::click() } else { egui::Sense::hover() };
+                let (rect, response) = ui.allocate_exact_size(egui::vec2(ui.available_width(), TALL), sense);
+                let (cells, ground) = row(i);
+                let words = cells.iter().map(|c| c.0.as_str()).collect::<Vec<_>>().join(", ");
+                response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Row, true, chosen == Some(i), &words));
+                let fill = match ground {
+                    Some(c) => c,
+                    None if chosen == Some(i) => p.surface0,
+                    None if response.hovered() && chosen.is_some() => mix(p.surface0, p.mantle, 0.5),
+                    None => Color32::TRANSPARENT,
+                };
+                ui.painter().rect_filled(rect.shrink2(egui::vec2(0.0, 1.0)), 7.0, fill);
+                for (k, (text, figures)) in cells.iter().enumerate().take(columns.len()) {
+                    let cell = place(rect, k);
+                    let painter = ui.painter().with_clip_rect(cell.intersect(ui.clip_rect()));
+                    painter.text(cell.left_center(), egui::Align2::LEFT_CENTER, text, if *figures { mono(13.0) } else { body(14.0) }, p.text);
+                }
+                if response.clicked() {
+                    clicked = Some(i);
+                }
+            }
+        });
+    });
+    clicked
+}
+
 /// Label and value lines, the labels in a column of their own.
 pub fn facts(ui: &mut Ui, p: &Palette, id: &str, rows: &[(&str, String)]) {
     egui::Grid::new(id).num_columns(2).spacing([14.0, 9.0]).min_row_height(18.0).show(ui, |ui| {
         for (label, value) in rows {
             ui.label(RichText::new(*label).color(p.subtext));
-            ui.add(egui::Label::new(RichText::new(value).font(mono(13.0))).wrap());
+            let figures = value.contains(|c: char| c.is_ascii_digit()) || value.len() < 2;
+            ui.add(egui::Label::new(RichText::new(value).font(if figures { mono(13.0) } else { body(14.0) })).wrap());
             ui.end_row();
         }
     });

@@ -1,10 +1,14 @@
 //! An open recording and how it is being looked at.
 
+use crate::bench::{Bench, Topic};
+use crate::library::{remotes_in, Remote};
 use crate::notes::Notes;
 use crate::theme::Flavour;
 use crate::time::View;
 use eframe::egui::{self, Color32, ColorImage, TextureHandle, TextureOptions};
+use crate::widths::Widths;
 use kat_core::lines::Line;
+use kat_core::parts::{self, Measured, Part};
 use kat_core::recording::{check, open_as, unreadable, IqSettings, Kind, Recording};
 use kat_core::spectrum::{spectrogram, Spectrogram};
 use sha2::{Digest, Sha256};
@@ -13,7 +17,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{channel, Receiver, TryRecvError};
+use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, TryRecvError};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -32,6 +36,9 @@ pub struct Loaded {
     pub notes: Notes,
     /// The notes hold something that is not on disk yet.
     pub changed: bool,
+    /// What it holds, if that has been worked out, and the remotes in it.
+    pub parts: Option<Vec<Part>>,
+    pub remotes: Option<Vec<Remote>>,
 }
 
 /// Read and decode a recording (slow: call it off the interface's thread). `set`: read an IQ file with
@@ -50,7 +57,9 @@ pub fn load(path: &Path, notes_dir: Option<&Path>, set: Option<IqSettings>) -> R
     let mut notes = notes_dir.map(|d| Notes::load(d, &id)).unwrap_or_default();
     notes.iq = set.or(notes.iq);
     let rec = open_as(path, notes.iq)?;
-    Ok(Loaded { rec, id, notes, changed: set.is_some() })
+    let parts = parts::parts(&rec);
+    let remotes = Some(remotes_in(&rec, &id, &parts));
+    Ok(Loaded { rec, id, notes, changed: set.is_some(), parts: Some(parts), remotes })
 }
 
 /// The spectrum of an IQ recording, once it has been worked out.
@@ -60,6 +69,48 @@ pub enum Spectrum {
     Working(Receiver<Result<Option<Spectrogram>, String>>),
     Ready(Box<Spectrogram>),
     Failed(String),
+}
+
+/// What is being analysed: a press or an unread signal, or any stretch of the recording (µs).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Subject {
+    Part(usize),
+    Stretch(u64, u64),
+}
+
+/// A part of the recording, measured.
+pub struct Study {
+    pub part: Part,
+    pub measured: Measured,
+    pub widths: Widths,
+}
+
+/// Something worked out on a thread of its own.
+pub enum Work<T> {
+    Running(Receiver<T>),
+    Done(T),
+    /// The thread ended without a result.
+    Failed,
+}
+
+impl<T: Send + 'static> Work<T> {
+    pub fn start(make: impl FnOnce() -> T + Send + 'static) -> Self {
+        let (tx, rx) = channel();
+        std::thread::spawn(move || drop(tx.send(make())));
+        Work::Running(rx)
+    }
+
+    /// The result, once it is there. Most are within a frame: a moment is waited for them.
+    pub fn get(&mut self, ctx: &egui::Context) -> Option<&T> {
+        if let Work::Running(rx) = self {
+            match rx.recv_timeout(Duration::from_millis(12)) {
+                Ok(v) => *self = Work::Done(v),
+                Err(RecvTimeoutError::Timeout) => ctx.request_repaint_after(Duration::from_millis(30)),
+                Err(RecvTimeoutError::Disconnected) => *self = Work::Failed,
+            }
+        }
+        if let Work::Done(v) = self { Some(v) } else { None }
+    }
 }
 
 /// Which decoded lanes are shown.
@@ -95,6 +146,16 @@ pub struct Doc {
     pub read_with: Option<IqSettings>,
     picture: Option<(Flavour, TextureHandle)>,
     stop: Arc<AtomicBool>,
+    /// The presses, and the signals nothing reads. The remotes.
+    parts: Work<Arc<Vec<Part>>>,
+    remotes: Option<Work<Arc<Vec<Remote>>>>,
+    studies: HashMap<Subject, Work<Option<Arc<Study>>>>,
+    /// Reverse: the parts by kind, and each kind that has been put on the bench.
+    kinds: Option<Work<Arc<Vec<Vec<usize>>>>>,
+    benches: HashMap<Topic, Work<Option<Box<Bench>>>>,
+    /// Analysis: the selected range instead of a part, and the burst whose edges are shown.
+    pub stretch: bool,
+    pub burst: usize,
 }
 
 impl Doc {
@@ -113,8 +174,22 @@ impl Doc {
             }
             _ => Spectrum::None,
         };
+        let parts = match loaded.parts {
+            Some(parts) => Work::Done(Arc::new(parts)),
+            None => {
+                let rec = rec.clone();
+                Work::start(move || Arc::new(parts::parts(&rec)))
+            }
+        };
         let mut doc = Self {
             order,
+            parts,
+            remotes: loaded.remotes.map(|r| Work::Done(Arc::new(r))),
+            studies: HashMap::new(),
+            kinds: None,
+            benches: HashMap::new(),
+            stretch: false,
+            burst: 0,
             notes: loaded.notes,
             id: loaded.id,
             changed: loaded.changed.then(Instant::now),
@@ -187,10 +262,19 @@ impl Doc {
         }
     }
 
+    /// Show the pulses around time `us` (µs), close enough to tell them apart.
+    pub fn show_place(&mut self, us: f64) {
+        let width = self.view.width.min(12_000.0);
+        self.stretch = false;
+        self.head = us;
+        self.view.set(us - width / 2.0, width, self.total());
+    }
+
     /// Bring press `press` on screen at the zoom in use: close up its frame's first bits, further out
     /// the press in the middle.
     pub fn go_to(&mut self, press: usize) {
         let Some(p) = self.rec.presses.get(press).cloned() else { return };
+        self.stretch = false;
         self.head = p.start_us as f64;
         let (width, total) = (self.view.width, self.total());
         if width > CLOSE_UP {
@@ -204,6 +288,118 @@ impl Doc {
         // A view that holds the frame shows all of it; a closer one begins at its bits.
         let at = if width >= whole { frame.start_us as f64 - (width - whole) / 2.0 } else { bits.unwrap_or(frame.start_us) as f64 - width * 0.08 };
         self.view.set(at, width, total);
+    }
+
+    /// The presses and the unread signals in it, once they are known.
+    pub fn parts(&mut self, ctx: &egui::Context) -> Option<Arc<Vec<Part>>> {
+        self.parts.get(ctx).cloned()
+    }
+
+    /// The name it is kept under: its checksum.
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
+    /// The remotes in it, once they are known.
+    pub fn remotes(&mut self, ctx: &egui::Context) -> Option<Arc<Vec<Remote>>> {
+        if self.remotes.is_none() {
+            let (rec, parts, id) = (self.rec.clone(), self.parts(ctx)?, self.id.clone());
+            self.remotes = Some(Work::start(move || Arc::new(remotes_in(&rec, &id, &parts))));
+        }
+        self.remotes.as_mut()?.get(ctx).cloned()
+    }
+
+    /// What is analysed: the selected range, or the part in the middle of the view.
+    pub fn subject(&mut self, ctx: &egui::Context) -> Option<Subject> {
+        let parts = self.parts(ctx)?;
+        let mid = self.view.middle();
+        let away = |p: &Part| (p.start_us as f64 - mid).max(mid - p.end_us as f64).max(0.0);
+        let nearest = (0..parts.len()).min_by(|&a, &b| away(&parts[a]).total_cmp(&away(&parts[b])));
+        Some(match nearest {
+            Some(i) if !self.stretch => Subject::Part(i),
+            _ => Subject::Stretch(self.range.0 as u64, self.range.1 as u64),
+        })
+    }
+
+    /// Bring part `i` on screen, here and in Capture.
+    pub fn look_at(&mut self, part: &Part) {
+        self.burst = 0;
+        if let Some(press) = part.press {
+            self.go_to(press);
+            return;
+        }
+        self.stretch = false;
+        self.head = part.start_us as f64;
+        let first = &part.copies[0].pulses;
+        let (a, z) = (self.rec.starts[first.start] as f64, self.rec.starts[first.end] as f64);
+        self.view.set(a - (z - a) * 0.04, (z - a) * 1.08, self.total());
+    }
+
+    /// `subject` measured, once that is done. None within: it holds no pulses.
+    pub fn study(&mut self, ctx: &egui::Context, subject: Subject) -> Option<Option<Arc<Study>>> {
+        if !self.studies.contains_key(&subject) {
+            let (rec, parts) = (self.rec.clone(), self.parts(ctx)?);
+            self.studies.insert(subject, Work::start(move || {
+                let part = match subject {
+                    Subject::Part(i) => parts.get(i).cloned(),
+                    Subject::Stretch(from, to) => parts::stretch(&rec, from, to),
+                }?;
+                let measured = parts::measure(&rec, &part);
+                Some(Arc::new(Study { widths: Widths::of(&rec, &part, &measured), measured, part }))
+            }));
+        }
+        self.studies.get_mut(&subject)?.get(ctx).cloned()
+    }
+
+    /// The parts by kind: the presses of each remote, and the unread signals that are alike.
+    pub fn kinds(&mut self, ctx: &egui::Context) -> Option<Arc<Vec<Vec<usize>>>> {
+        if self.kinds.is_none() {
+            let (rec, parts) = (self.rec.clone(), self.parts(ctx)?);
+            self.kinds = Some(Work::start(move || Arc::new(parts::kinds(&rec, &parts))));
+        }
+        self.kinds.as_mut()?.get(ctx).cloned()
+    }
+
+    /// What Reverse is about: the kind of the part in view, or the selected range.
+    pub fn topic(&mut self, ctx: &egui::Context) -> Option<Topic> {
+        Some(match self.subject(ctx)? {
+            Subject::Part(i) => Topic::Kind(self.kinds(ctx)?.iter().position(|of| of.contains(&i))?),
+            Subject::Stretch(from, to) => Topic::Stretch(from, to),
+        })
+    }
+
+    /// Take a bench to work on it; [`Doc::put_back`] follows. None: it is still being set up; None within: there is
+    /// nothing in it to read.
+    pub fn take_bench(&mut self, ctx: &egui::Context, topic: Topic) -> Option<Option<Box<Bench>>> {
+        if !self.benches.contains_key(&topic) {
+            let (rec, parts, saved) = (self.rec.clone(), self.parts(ctx)?, self.notes.readings.clone());
+            let of = match topic {
+                Topic::Kind(k) => self.kinds(ctx)?.get(k).cloned().unwrap_or_default(),
+                Topic::Stretch(..) => vec![0],
+            };
+            self.benches.insert(topic, Work::start(move || {
+                let parts = match topic {
+                    Topic::Kind(_) => parts,
+                    Topic::Stretch(from, to) => Arc::new(vec![parts::stretch(&rec, from, to)?]),
+                };
+                Bench::new(&rec, parts, of, &saved).map(Box::new)
+            }));
+        }
+        self.benches.get_mut(&topic)?.get(ctx)?;
+        match self.benches.remove(&topic) {
+            Some(Work::Done(bench)) => Some(bench),
+            _ => None,
+        }
+    }
+
+    /// Put a bench back; what was `changed` on it by hand is kept in the notes.
+    pub fn put_back(&mut self, topic: Topic, bench: Box<Bench>, changed: bool) {
+        if changed {
+            self.notes.readings.retain(|r| r.signal != bench.key());
+            self.notes.readings.extend(bench.reading());
+            self.touch();
+        }
+        self.benches.insert(topic, Work::Done(Some(bench)));
     }
 
     /// Something in the notes was changed.

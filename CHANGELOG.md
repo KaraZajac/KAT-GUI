@@ -18,6 +18,12 @@ All notable changes to KAT-GUI are documented here.
   lined up below and the next press for comparison.
 - **Session**: a whole recording in time, with its spectrum and level (IQ), bursts, remotes and notes, a range
   to measure, and playback.
+- **Analysis**: one press or unknown signal, measured: pulse widths, every edge against the clock, its bursts, its
+  line code, and the protocols that send like it. A report as a text file.
+- **Reverse**: an unknown signal taken apart by hand or by itself: bursts, clock, line code and start of the bits, with
+  every burst bit under bit, fields that count or belong to the button found, and the bits exported as CSV.
+- **Remotes**: every remote that was heard, with its presses by button and counter and its frames lined up. Remotes can
+  be named, noted and kept, and whole folders of recordings imported.
 - Flipper `.sub` files and IQ recordings, decoded by KAT's decoders.
 - Notes per recording, kept apart from it.
 - Catppuccin Mocha and Latte.

@@ -1821,8 +1821,8 @@ dependencies = [
 
 [[package]]
 name = "kat-core"
-version = "1.1.0"
-source = "git+https://github.com/KaraZajac/kat-core?tag=v1.1.0#fe180007a5cdab5f3ca8d86a5cc3a69b881731ea"
+version = "1.2.1"
+source = "git+https://github.com/KaraZajac/kat-core?tag=v1.2.1#02cea5944b31b1468db2e864eb997af55a3c19cc"
 dependencies = [
  "anyhow",
  "chrono",
@@ -1852,8 +1852,8 @@ dependencies = [
 
 [[package]]
 name = "kat-radio"
-version = "1.1.0"
-source = "git+https://github.com/KaraZajac/kat-core?tag=v1.1.0#fe180007a5cdab5f3ca8d86a5cc3a69b881731ea"
+version = "1.2.1"
+source = "git+https://github.com/KaraZajac/kat-core?tag=v1.2.1#02cea5944b31b1468db2e864eb997af55a3c19cc"
 dependencies = [
  "anyhow",
  "chrono",
@@ -1924,7 +1924,7 @@ checksum = "8cccbe505377e09edd634cc071be482879f2a2c6e8503a71693da34dba924308"
 [[package]]
 name = "libhackrf"
 version = "0.1.1"
-source = "git+https://github.com/KaraZajac/kat-core?tag=v1.1.0#fe180007a5cdab5f3ca8d86a5cc3a69b881731ea"
+source = "git+https://github.com/KaraZajac/kat-core?tag=v1.2.1#02cea5944b31b1468db2e864eb997af55a3c19cc"
 dependencies = [
  "num-complex",
 ]
@@ -3011,7 +3011,7 @@ dependencies = [
 [[package]]
 name = "rtl-sdr-rs"
 version = "0.3.1"
-source = "git+https://github.com/KaraZajac/kat-core?tag=v1.1.0#fe180007a5cdab5f3ca8d86a5cc3a69b881731ea"
+source = "git+https://github.com/KaraZajac/kat-core?tag=v1.2.1#02cea5944b31b1468db2e864eb997af55a3c19cc"
 dependencies = [
  "byteorder",
  "log",

@@ -48,11 +48,40 @@ opened when you stop. What was heard can also be saved as a Flipper `.sub`.
 - Double-click a press to see it in Capture.
 - Play the recording, and pin notes to places in it.
 
-A recording is never changed. Notes are kept in KAT-GUI's own folder, under the recording's checksum, so they
-are found again when the file is moved or renamed: `~/.local/share/kat-gui` on Linux, `%APPDATA%\kat-gui` on
-Windows, `~/Library/Application Support/kat-gui` on macOS.
-
 ![The Session screen: spectrum, level, bursts, presses and notes over time](docs/images/session-latte.png)
+
+**Analysis** measures one press, or a signal that no decoder reads.
+
+- How long its pulses are, how far each change is off the clock, its line code and speed, and what the receiver did
+  to the pulses.
+- Its bursts, one by one, and the protocols that send pulses of that length.
+- *Create report* writes everything it measured to a text file.
+
+![The Analysis screen: pulse widths, edges against the clock, bursts, and protocols with this timing](docs/images/analysis-mocha.png)
+
+**Reverse** takes an unknown signal apart, bit by bit.
+
+- Cut it into bursts, then set the clock, the line code and where the bits begin, or let KAT-GUI find all of that.
+  Every burst is drawn bit under bit; what makes no sense is red.
+- KAT-GUI tells which bits stay the same, which count, which belong to the button, and which change without a
+  pattern. Drag across bits to read their value in every press, and give them a name.
+- *Export the bits* writes them to a CSV file.
+
+![The Reverse screen: a car key's presses bit under bit, with the bits that tell the button picked](docs/images/reverse-latte.png)
+
+**Remotes** lists the remotes in the recordings you open, and those the radio hears.
+
+- Every press of a remote by button and counter, from all its recordings, with the frames lined up and the bytes that
+  changed marked.
+- Give a remote a name or a note, or press *Keep*, and it stays in the list with its presses when its recordings are
+  closed. Live and Capture call it by its name from then on, and it grows with every recording of it that you open.
+- *Import recordings* reads files or a whole folder and keeps every remote in them.
+
+![The Remotes screen: a car key's presses by button and counter, and its frames lined up](docs/images/remotes-mocha.png)
+
+A recording is never changed. Your notes and the remotes you keep are in KAT-GUI's own folder on your computer:
+`~/.local/share/kat-gui` on Linux, `%APPDATA%\kat-gui` on Windows, `~/Library/Application Support/kat-gui` on macOS.
+Notes are filed under the recording's checksum, so they are found again when the file is moved or renamed.
 
 Colours are Catppuccin Mocha or Latte; the button in the bar changes them.
 
@@ -115,9 +144,7 @@ install -Dm644 crates/kat-gui/assets/kat-gui.desktop ~/.local/share/applications
 
 ## Planned
 
-A screen for pulse and timing analysis, one for working out unknown signals bit by bit, a library of the remotes
-you have heard, hopping between frequencies, and the rest of what
-[KAT Mobile](https://github.com/KaraZajac/KAT-Mobile) does. The greyed-out tabs are the first three.
+Hopping between frequencies, and the rest of what [KAT Mobile](https://github.com/KaraZajac/KAT-Mobile) does.
 
 ## Security and legal disclaimer
 

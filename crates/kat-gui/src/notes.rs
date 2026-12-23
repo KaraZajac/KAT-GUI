@@ -2,6 +2,7 @@
 //! the recording's contents, so that a renamed or moved file finds its notes again and the recording
 //! itself is never touched.
 
+use kat_core::analysis::reverse::Rules;
 use kat_core::recording::IqSettings;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -13,11 +14,33 @@ pub struct Mark {
     pub text: String,
 }
 
+/// A field of a frame that was given a name: its first and its last bit, counted from 0.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FieldNote {
+    pub name: String,
+    pub first: usize,
+    pub last: usize,
+}
+
+/// How one kind of signal in the recording is read.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Reading {
+    /// The remote, or the unread signal, it is about.
+    pub signal: String,
+    pub pause_us: u32,
+    pub rules: Rules,
+    #[serde(default)]
+    pub fields: Vec<FieldNote>,
+}
+
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Notes {
     pub text: String,
     pub marks: Vec<Mark>,
+    /// How signals were read by hand in Reverse, and the fields found in them.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub readings: Vec<Reading>,
     /// An IQ recording's frequency and sample rate, where the user had to say them.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub iq: Option<IqSettings>,
@@ -34,7 +57,7 @@ fn file(dir: &Path, id: &str) -> PathBuf {
 
 impl Notes {
     pub fn is_empty(&self) -> bool {
-        self.text.trim().is_empty() && self.marks.is_empty() && self.iq.is_none()
+        self.text.trim().is_empty() && self.marks.is_empty() && self.readings.is_empty() && self.iq.is_none()
     }
 
     /// The notes of recording `id`; none yet, or a file that cannot be read, is no notes.
@@ -66,7 +89,7 @@ mod tests {
     #[test]
     fn notes_come_back_and_empty_ones_leave_nothing() {
         let dir = std::env::temp_dir().join(format!("kat-gui-notes-{}", std::process::id()));
-        let notes = Notes { text: "Key on the desk".into(), marks: vec![Mark { at_us: 950_000, text: "Middle burst".into() }], iq: None };
+        let notes = Notes { text: "Key on the desk".into(), marks: vec![Mark { at_us: 950_000, text: "Middle burst".into() }], ..Notes::default() };
         assert_eq!(Notes::load(&dir, "ab"), Notes::default());
         notes.save(&dir, "ab").unwrap();
         assert_eq!(Notes::load(&dir, "ab"), notes);

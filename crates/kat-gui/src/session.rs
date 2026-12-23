@@ -4,7 +4,7 @@
 use crate::doc::{Doc, Spectrum};
 use crate::lanes::{self, NAMES, RULER};
 use crate::notes::Mark;
-use crate::theme::{self, body as text, bold, facts, mono, mono_bold, warning, Flavour, Palette};
+use crate::theme::{self, body as text, bold, card, facts, mono, mono_bold, warning, Flavour, Palette};
 use crate::time::{length, seconds, View};
 use crate::{capture, wave};
 use eframe::egui::{self, Align2, Button, CentralPanel, CursorIcon, Margin, Panel, Pos2, Rect, RichText, ScrollArea, Sense, Stroke, StrokeKind, Ui};
@@ -126,7 +126,7 @@ fn lanes(ui: &mut Ui, doc: &mut Doc, p: &Palette, flavour: Flavour) -> bool {
     let marks = lane(BURSTS);
 
     let response = ui.interact(body, ui.scope_id().with("range"), Sense::click_and_drag()).on_hover_cursor(CursorIcon::Text);
-    if let (true, Some(from), Some(to)) = (response.dragged(), ui.input(|i| i.pointer.press_origin()), response.interact_pointer_pos()) {
+    if let Some((from, to)) = lanes::dragged(ui, &response) {
         let at = |x: f32| view.time(x.clamp(body.left(), body.right()), body);
         doc.range = (at(from.x).min(at(to.x)), at(from.x).max(at(to.x)));
     } else if response.clicked() {
@@ -228,16 +228,6 @@ fn loudness(draw: &egui::Painter, beside: &egui::Painter, p: &Palette, db: &[f32
         .map(|(i, v)| Pos2::new(area.left() + (i as f32 + 0.5) / db.len() as f32 * area.width(), area.bottom() - (v - low) / (high - low).max(1.0) * area.height()))
         .collect();
     draw.add(egui::Shape::line(points, Stroke::new(1.5, p.teal)));
-}
-
-fn card(ui: &mut Ui, p: &Palette, height: f32, add: impl FnOnce(&mut Ui)) {
-    egui::Frame::new().fill(p.mantle).corner_radius(12.0).inner_margin(Margin::same(16)).show(ui, |ui| {
-        ui.set_min_height((height - 32.0).max(0.0));
-        ui.set_max_height((height - 32.0).max(0.0));
-        ui.set_width(ui.available_width());
-        ui.spacing_mut().item_spacing.y = 8.0;
-        add(ui);
-    });
 }
 
 /// What lies in the selected range.

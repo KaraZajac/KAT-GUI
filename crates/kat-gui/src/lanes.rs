@@ -2,7 +2,7 @@
 
 use crate::theme::{body, bold, mono, mono_bold, Palette};
 use crate::time::{place, ticks, View};
-use eframe::egui::{Align2, Color32, FontId, Painter, Pos2, Rect, RichText, Role, Sense, Stroke, StrokeKind, Ui, WidgetInfo};
+use eframe::egui::{Align2, Color32, FontId, Painter, Pos2, Rect, Response, RichText, Role, Sense, Stroke, StrokeKind, Ui, WidgetInfo};
 use kat_core::recording::Recording;
 
 /// The width of the lanes' names.
@@ -97,6 +97,17 @@ pub fn bursts(draw: &Painter, p: &Palette, rec: &Recording, view: &View, body: R
             draw.rect(r, 2.0, p.base, Stroke::new(1.5, p.peach), StrokeKind::Inside);
         }
     }
+}
+
+/// Where a drag over something began and where it is now, up to where it is let go.
+pub fn dragged(ui: &Ui, over: &Response) -> Option<(Pos2, Pos2)> {
+    let id = over.id.with("from");
+    if over.drag_started() {
+        let from = ui.input(|i| i.pointer.press_origin())?;
+        ui.data_mut(|d| d.insert_temp(id, from));
+    }
+    let now = over.interact_pointer_pos().filter(|_| over.dragged() || over.drag_stopped())?;
+    ui.data(|d| d.get_temp(id)).map(|from| (from, now))
 }
 
 /// A press that was clicked, and whether twice.

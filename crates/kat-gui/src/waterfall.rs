@@ -4,7 +4,7 @@
 use crate::lanes;
 use crate::radio::{Radio, Rows, State};
 use crate::receiver::{self, Go, Sight};
-use crate::theme::{body as text, bold, mono, Flavour, Palette};
+use crate::theme::{body as text, bold, mono, toggle, Flavour, Palette};
 use crate::time::{ticks, View};
 use eframe::egui::{self, Align2, Button, CentralPanel, CursorIcon, Margin, Panel, Pos2, Rect, RichText, Sense, Shape, Stroke, StrokeKind, Ui};
 use kat_core::recording::Recording;
@@ -105,13 +105,7 @@ fn tools(ui: &mut Ui, sight: &mut Sight, p: &Palette, whole: &View, band: &View)
                 }
             });
             for (i, (name, color)) in LINES.iter().zip([p.mauve, p.peach, p.surface2]).enumerate() {
-                let on = sight.lines[i];
-                let button = ui.add(Button::new(format!("     {name}")));
-                let mark = Rect::from_center_size(button.rect.left_center() + egui::vec2(17.0, 0.0), egui::vec2(10.0, 10.0));
-                ui.painter().rect(mark, 3.0, if on { color } else { p.base }, Stroke::new(2.0, color), StrokeKind::Inside);
-                if button.clicked() {
-                    sight.lines[i] = !on;
-                }
+                sight.lines[i] ^= toggle(ui, p, name, color, sight.lines[i]);
             }
             let words = ui.ctx().data(|d| d.get_temp::<String>(pointed));
             lanes::at_the_end(ui, p, &words.unwrap_or_else(|| format!("last {:.0} s", sight.window)));

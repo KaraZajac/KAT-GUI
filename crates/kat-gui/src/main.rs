@@ -3,16 +3,21 @@
 // No console window behind the program on Windows.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod analysis;
 mod app;
+mod bench;
 mod capture;
 mod doc;
 mod fall;
 mod lanes;
+mod library;
 mod live;
 mod notes;
 mod playback;
 mod radio;
 mod receiver;
+mod remotes;
+mod reverse;
 mod session;
 #[cfg(test)]
 mod tests;
@@ -20,6 +25,7 @@ mod theme;
 mod time;
 mod waterfall;
 mod wave;
+mod widths;
 
 use eframe::egui;
 use std::path::PathBuf;
