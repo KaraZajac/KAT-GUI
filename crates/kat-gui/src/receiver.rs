@@ -158,6 +158,8 @@ pub enum Go {
     /// This press, in Capture.
     Capture(usize),
     Session,
+    /// This press, or the last signal, to be changed and sent.
+    Edit(Option<usize>),
 }
 
 /// The panel on the right. Where a finished recording goes is `into`.
@@ -173,8 +175,8 @@ pub fn side(ui: &mut Ui, radio: &mut Radio, sight: &mut Sight, p: &Palette, into
         (s.state, s.samples, s.recording.clone(), clipped)
     };
     let before = radio.tuning.clone();
-    // The recording button keeps its place at the bottom.
-    let height = (ui.available_height() - 38.0 - 12.0).max(80.0);
+    // The buttons keep their place at the bottom.
+    let height = (ui.available_height() - 2.0 * 38.0 - 8.0 - 12.0).max(80.0);
     egui::ScrollArea::vertical().id_salt("receiver").max_height(height).auto_shrink([false, false]).show(ui, |ui| {
         ui.spacing_mut().item_spacing.y = 8.0;
         which(ui, radio, p, state);
@@ -206,6 +208,15 @@ pub fn side(ui: &mut Ui, radio: &mut Radio, sight: &mut Sight, p: &Palette, into
         }
     });
     ui.add_space(6.0);
+    let (any, press) = {
+        let s = radio.shared();
+        let rec = s.air.live.recording();
+        (!rec.bursts.is_empty(), sight.press(rec))
+    };
+    let edit = Button::new("Change and send");
+    if crate::theme::wide(ui, any, edit, 38.0).on_hover_text("Change the bits of this press, or send it as it is").on_disabled_hover_text("Nothing heard yet").clicked() {
+        go = Some(Go::Edit(press));
+    }
     // The words of the second one need more room.
     let (first, second) = (egui::vec2(120.0, 38.0), egui::vec2(ui.available_width() - 128.0, 38.0));
     ui.horizontal(|ui| {
@@ -217,7 +228,6 @@ pub fn side(ui: &mut Ui, radio: &mut Radio, sight: &mut Sight, p: &Palette, into
             _ => Some("Start the radio first"),
         };
         record(ui, radio, p, first, recording.map(|r| r.bytes), why_not, into);
-        let any = !radio.shared().air.live.recording().bursts.is_empty();
         let session = ui.add_enabled(any, Button::new("Open in Session").min_size(second)).on_hover_text("Everything heard so far, by remote").on_disabled_hover_text("Nothing heard yet");
         if session.clicked() {
             go = Some(Go::Session);
@@ -293,7 +303,7 @@ fn heard_here(ui: &mut Ui, p: &Palette, air: &Air, sight: &mut Sight) -> Option<
 }
 
 /// The radio to use, and what to do when there is none.
-fn which(ui: &mut Ui, radio: &mut Radio, p: &Palette, state: State) {
+pub fn which(ui: &mut Ui, radio: &mut Radio, p: &Palette, state: State) {
     let (found, looking, problems) = {
         let s = radio.shared();
         (s.found.clone(), s.looking, s.problems.clone())

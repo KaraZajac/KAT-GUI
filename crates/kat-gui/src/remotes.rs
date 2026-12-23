@@ -30,8 +30,8 @@ const COLUMNS: [(&str, f32); 3] = [("Press", 56.0), ("Button", 128.0), ("Counter
 /// What a button of the screen leads to.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Go {
-    /// See press `n` of a recording in Capture.
-    Waveform { id: String, path: PathBuf, n: usize },
+    /// See press `n` of a recording in Capture, or change it in Edit.
+    Press { id: String, path: PathBuf, n: usize, edit: bool },
     /// Write a report on a remote of the list.
     Report(usize),
     /// Choose recordings to import, or a folder of them.
@@ -157,8 +157,8 @@ pub fn show(ui: &mut Ui, library: &mut Library, desk: &mut Desk, p: &Palette) ->
         }
         let chosen = rows.order.get(press).and_then(|at| Some((&remote.sources[at.source], remote.get(*at)?.n)));
         desk.press = chosen.map(|(s, n)| (s.id.clone(), n));
-        if let Some((s, n)) = chosen.filter(|_| open || twice) {
-            go = Some(Go::Waveform { id: s.id.clone(), path: s.path.clone(), n });
+        if let Some((s, n)) = chosen.filter(|_| open.is_some() || twice) {
+            go = Some(Go::Press { id: s.id.clone(), path: s.path.clone(), n, edit: open == Some(true) });
         }
     });
     desk.rows = Some(rows);
@@ -280,9 +280,9 @@ fn entry(ui: &mut Ui, r: &Remote, on: bool, p: &Palette) -> bool {
     clicked
 }
 
-/// Its name, what it is, and what can be done with it. Whether its waveform was asked for.
-fn header(ui: &mut Ui, library: &mut Library, rows: &Rows, press: usize, i: usize, p: &Palette, go: &mut Option<Go>) -> bool {
-    let mut open = false;
+/// Its name, what it is, and what can be done with it. Whether the chosen press is to be seen, or (true) changed.
+fn header(ui: &mut Ui, library: &mut Library, rows: &Rows, press: usize, i: usize, p: &Palette, go: &mut Option<Go>) -> Option<bool> {
+    let mut open = None;
     let r = &library.remotes[i];
     let kept = library.is_kept(&r.key());
     let source = rows.order.get(press).map(|at| &r.sources[at.source]);
@@ -292,7 +292,12 @@ fn header(ui: &mut Ui, library: &mut Library, rows: &Rows, press: usize, i: usiz
             *go = Some(Go::Report(i));
         }
         let waveform = ui.add_enabled(source.is_some(), Button::new("Open waveform"));
-        open = waveform.on_hover_text("See the chosen press in Capture").clicked();
+        if waveform.on_hover_text("See the chosen press in Capture").clicked() {
+            open = Some(false);
+        }
+        if ui.add_enabled(source.is_some(), Button::new("Change and send")).on_hover_text("Change the bits of the chosen press, or send it as it is").clicked() {
+            open = Some(true);
+        }
         if kept {
             ui.menu_button("Forget", |ui| {
                 ui.label("Its name, notes and presses are deleted here.\nThe recordings stay as they are.");

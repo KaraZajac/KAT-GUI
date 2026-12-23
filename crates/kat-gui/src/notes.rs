@@ -2,6 +2,7 @@
 //! the recording's contents, so that a renamed or moved file finds its notes again and the recording
 //! itself is never touched.
 
+use kat_core::analysis::check::Check;
 use kat_core::analysis::reverse::Rules;
 use kat_core::recording::IqSettings;
 use serde::{Deserialize, Serialize};
@@ -31,6 +32,9 @@ pub struct Reading {
     pub rules: Rules,
     #[serde(default)]
     pub fields: Vec<FieldNote>,
+    /// The checksums of the frame, where they were set by hand.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checks: Option<Vec<Check>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]

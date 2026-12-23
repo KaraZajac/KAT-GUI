@@ -6,8 +6,8 @@ It works like a logic analyzer, with KAT's protocol decoders underneath.
 
 ![The Capture screen: a car key's carrier, with its bits, bytes and frame lined up below, and the next press under it](docs/images/capture-mocha.png)
 
-**This is an early version, from source only.** It listens with a radio and opens saved recordings. It cannot
-transmit: the code for that is left out when it is built. So far it has been run on Linux only.
+**This is an early version, from source only.** It listens with a radio, opens saved recordings, changes a signal bit
+by bit, and sends it. So far it has been run on Linux only.
 
 ## What works
 
@@ -16,7 +16,8 @@ transmit: the code for that is left out when it is built. So far it has been run
 - The spectrum, its level, every burst, and the presses of each remote run along on one time line. The latest
   press is told about in large: its button, the remote's number, the counter.
 - Two of its bursts are drawn up close, to see how clean the signal is.
-- Double-click a press to look at it in Capture while the radio goes on listening.
+- Double-click a press to look at it in Capture while the radio goes on listening, or press *Change and send* to
+  work on it right away.
 
 ![The Live screen: spectrum, level, bursts and presses running along, with two bursts up close](docs/images/live-mocha.png)
 
@@ -38,6 +39,8 @@ opened when you stop. What was heard can also be saved as a Flipper `.sub`.
 - Bits, bytes and frames are lined up under the carrier, each bit at its place in time. They are the decoder's
   own bits, or, where a protocol scrambles or turns them, the bits as they were sent (the lane says which). A
   few protocols have no bits lane yet.
+- The *Fields* lane says what the bits are, also of a signal no decoder reads: the fields you named in Reverse,
+  what counts or changes, and the checksum, green where it holds and red where it fails.
 - The next press can be lined up below, with the bytes that changed marked.
 
 **Session** lays the whole recording out in time.
@@ -65,9 +68,28 @@ opened when you stop. What was heard can also be saved as a Flipper `.sub`.
   Every burst is drawn bit under bit; what makes no sense is red.
 - KAT-GUI tells which bits stay the same, which count, which belong to the button, and which change without a
   pattern. Drag across bits to read their value in every press, and give them a name.
-- *Export the bits* writes them to a CSV file.
+- It looks for the checksum by itself: CRCs of any polynomial, sums, and XORed bytes, wherever in the frame they
+  stand. It takes four different presses or more.
+- *Export bits* writes them to a CSV file.
 
 ![The Reverse screen: a car key's presses bit under bit, with the bits that tell the button picked](docs/images/reverse-latte.png)
+
+**Edit** changes a press and sends it.
+
+- The frame is shown in hex and in bits. Click a bit to turn it over, or a digit and type; copy, paste, undo and redo
+  work as anywhere. The value of any field can be typed or counted up and down.
+- The checksum follows every change. If KAT-GUI has not found one, set it by hand: it counts at once in how many of
+  your presses it holds.
+- The wake-up, the pauses and the marks of the recording stay, every copy of the frame gets the change, and each pulse
+  gets the length it was meant to have. What goes out is drawn under what was recorded.
+- KAT's decoders read what is to be sent, and say what a receiver would make of it.
+- Send it with a HackRF One or a Flipper Zero, on-off keyed or as 2-FSK, as often as you like, or save it as a
+  `.sub`. A signal whose bits are not known can be sent as it was recorded.
+
+Send only to what is yours, or what you may test, and mind what may be sent where you live. Nothing is sent unless
+you press *Send now* on this screen.
+
+![The Edit screen: a frame in hex and bits with a digit changed, its CRC worked out again, and the panel that sends it](docs/images/edit-mocha.png)
 
 **Remotes** lists the remotes in the recordings you open, and those the radio hears.
 
@@ -87,12 +109,14 @@ Colours are Catppuccin Mocha or Latte; the button in the bar changes them.
 
 ## Radios
 
-| Radio | What it gives |
-|---|---|
-| HackRF One | Spectrum, presses and IQ recordings, 2 MHz of the band at a time |
-| RTL-SDR | The same |
-| A radio that [SoapySDR](https://github.com/pothosware/SoapySDR) drives, such as an Airspy or a LimeSDR | The same, with SoapySDR and the radio's module installed |
-| Flipper Zero on USB | Bursts and presses on the Live screen; it sends no raw samples, so there is no spectrum |
+| Radio | What it hears | Sends |
+|---|---|---|
+| HackRF One | Spectrum, presses and IQ recordings, 2 MHz of the band at a time | Yes |
+| RTL-SDR | The same | No |
+| A radio that [SoapySDR](https://github.com/pothosware/SoapySDR) drives, such as an Airspy or a LimeSDR | The same, with SoapySDR and the radio's module installed | No |
+| Flipper Zero on USB | Bursts and presses on the Live screen; it gives no raw samples, so there is no spectrum | Yes |
+
+A radio cannot hear while it sends: listening stops for that moment and goes on by itself.
 
 KAT-GUI has been tried with a HackRF One. The others run on the code KAT uses them with
 ([its radio hardware section](https://github.com/KaraZajac/KAT#radio-hardware) says what each needs, and which USB

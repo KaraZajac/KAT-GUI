@@ -1,13 +1,15 @@
-//! The radio KAT-GUI listens with. It is found, opened, tuned and closed on a thread of its own, so the
+//! The radio KAT-GUI listens with, and sends with. It is found, opened, tuned and closed on a thread of its own, so the
 //! interface never waits for it; what it hears is put on one time line ([`Air`]).
 //!
-//! It only receives. kat-radio is built without its feature `transmit`, so this program holds no code that
-//! could send anything.
+//! It sends only what the Edit screen hands it when its button is pressed ([`Radio::send_message`]).
 
 use crate::playback::Playback;
 use eframe::egui::Context;
 use kat_core::capture::{BurstIq, OnAir, RfModulation};
 use kat_core::radio::pipeline::IQ_GUARD_S;
+use kat_core::radio::preset::TxModulation;
+use kat_core::radio::tx::{TxSettings, TxWatch, MAX_TX_AIR_US, TX_BAND};
+use kat_core::radio::LevelDuration;
 use kat_core::recording::LiveRecording;
 use kat_core::spectrum::{LiveSpectrum, Row};
 use kat_radio::devices::{discover, kind_name, Discovery, FoundRadio, RadioKind};
@@ -15,6 +17,7 @@ use kat_radio::recorder::{recording_file_name, RecordingStatus, RecordingSummary
 use kat_radio::rx::{lo_for, Samples, Tap};
 use kat_radio::{RadioDevice, RadioEvent};
 use serde::{Deserialize, Serialize};
+use std::cell::Cell;
 use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
@@ -64,12 +67,66 @@ pub struct Tuning {
     pub demodulation: Demodulation,
     /// A Flipper's receive preset (doctor-firmware); empty: its firmware's own.
     pub preset: String,
+    pub power: Power,
+}
+
+/// How strongly a HackRF sends: its VGA gain (0 to 47 dB), and its amplifier. A Flipper has one strength.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Power {
+    pub vga: u32,
+    pub amp: bool,
 }
 
 impl Default for Tuning {
     fn default() -> Self {
-        Self { frequency: 433_920_000, lna: 24, vga: 20, amp: false, demodulation: Demodulation::Auto, preset: String::new() }
+        Self { frequency: 433_920_000, lna: 24, vga: 20, amp: false, demodulation: Demodulation::Auto, preset: String::new(), power: Power { vga: 30, amp: false } }
     }
+}
+
+/// A low this long (µs) switches a 2-FSK carrier off, as remotes do between their bursts. No bit is that long.
+pub const REST_US: u32 = 5_000;
+
+/// Something to send.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Message {
+    pub pulses: Vec<LevelDuration>,
+    pub frequency: u32,
+    pub modulation: TxModulation,
+    /// What it is, in a few words.
+    pub what: String,
+}
+
+impl Message {
+    /// How long it is on the air (µs).
+    pub fn air_us(&self) -> u64 {
+        self.pulses.iter().map(|p| u64::from(p.duration_us)).sum()
+    }
+
+    /// Why it cannot be sent by any radio.
+    pub fn problem(&self) -> Option<String> {
+        if self.air_us() == 0 {
+            Some("There is nothing to send.".into())
+        } else if !TX_BAND.contains(&self.frequency) {
+            Some(format!("KAT-GUI sends between {} and {} MHz.", TX_BAND.start() / 1_000_000, TX_BAND.end() / 1_000_000))
+        } else if self.air_us() > MAX_TX_AIR_US {
+            Some(format!("It would be on the air for {:.0} s. A minute is the most.", self.air_us() as f64 / 1e6))
+        } else {
+            None
+        }
+    }
+}
+
+/// Something that was sent.
+#[derive(Debug, Clone)]
+pub struct Sent {
+    pub what: String,
+    pub at: chrono::DateTime<chrono::Local>,
+    pub frequency: u32,
+    /// Where on the time line it was (µs).
+    pub start_us: u64,
+    pub end_us: u64,
+    /// It was stopped before its end.
+    pub stopped: bool,
 }
 
 /// Something to listen with.
@@ -105,6 +162,9 @@ pub enum State {
     Stopping,
 }
 
+/// Rows until the noise has been learnt anew: under a second.
+const LEARNING: u32 = 45;
+
 /// Where a row of spectrum lies in time and in the band.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct RowAt {
@@ -124,6 +184,8 @@ pub struct Rows {
     at: Vec<RowAt>,
     /// Rows there have ever been.
     pub count: u64,
+    /// So many rows more in which the noise is learnt anew: the gain was changed.
+    learning: u32,
     /// By frequency, in dB: just now, the most since [`Rows::forget_peaks`], and with nothing on the air.
     pub now: Vec<f32>,
     pub peak: Vec<f32>,
@@ -139,7 +201,7 @@ const STEP_DB: f32 = 0.6;
 impl Rows {
     fn new(bins: usize, rate: u32) -> Self {
         let none = || vec![LOWEST_DB; bins];
-        Self { bins, rate, data: vec![0; ROWS * bins], at: vec![RowAt::default(); ROWS], count: 0, now: none(), peak: none(), floor: none() }
+        Self { bins, rate, data: vec![0; ROWS * bins], at: vec![RowAt::default(); ROWS], count: 0, learning: 0, now: none(), peak: none(), floor: none() }
     }
 
     /// The level a byte of [`Rows::row`] stands for.
@@ -159,6 +221,12 @@ impl Rows {
 
     pub fn forget_peaks(&mut self) {
         self.peak.fill(LOWEST_DB);
+    }
+
+    /// The gain is another now: the noise and the peaks are as well.
+    fn learn_anew(&mut self) {
+        self.learning = LEARNING;
+        self.forget_peaks();
     }
 
     /// The noise in the middle of the band, in dB: half the frequencies are below it.
@@ -182,9 +250,11 @@ impl Rows {
             // Up at once, down slowly, so that a short press can be seen.
             self.now[k] = v.max(self.now[k] + (v - self.now[k]) * 0.12);
             self.peak[k] = self.peak[k].max(v);
-            // What is there nearly always: it falls soon and rises over many seconds.
-            self.floor[k] += (v - self.floor[k]) * if v < self.floor[k] { 0.08 } else { 0.002 };
+            // What is there nearly always: it falls soon and rises over many seconds, but at once after another gain.
+            let rise = if self.learning > 0 { 0.12 } else { 0.002 };
+            self.floor[k] += (v - self.floor[k]) * if v < self.floor[k] { 0.08_f32.max(rise) } else { rise };
         }
+        self.learning = self.learning.saturating_sub(1);
         self.count += 1;
     }
 }
@@ -291,6 +361,9 @@ pub struct Shared {
     /// Recordings that are finished, to be opened.
     pub recorded: Vec<PathBuf>,
     pub air: Air,
+    /// What is being sent now, how long it takes (µs) and since when; and what was sent.
+    pub sending: Option<(Arc<TxWatch>, u64, Instant)>,
+    pub sent: Vec<Sent>,
     demodulation: Demodulation,
     /// Receiving ended on its own.
     ended: bool,
@@ -305,6 +378,7 @@ enum Command {
     Tune(Tuning),
     Record(PathBuf),
     EndRecording,
+    Send(Choice, Message, Tuning, Arc<TxWatch>),
 }
 
 /// What to listen with besides the radios on USB, and how they are looked for.
@@ -314,17 +388,21 @@ pub struct How {
     pub play: Option<PathBuf>,
     pub speed: f64,
     pub discover: fn() -> Discovery,
+    /// For the tests: what is sent goes here, and to no radio.
+    pub sink: Option<Sender<Message>>,
 }
 
 impl Default for How {
     fn default() -> Self {
-        Self { play: None, speed: 1.0, discover: || discover(&RadioKind::ALL, None) }
+        Self { play: None, speed: 1.0, discover: || discover(&RadioKind::ALL, None), sink: None }
     }
 }
 
 /// The interface's side of the radio.
 pub struct Radio {
     shared: Arc<Mutex<Shared>>,
+    /// The gains as they were last sent to the radio.
+    gains: Cell<(u32, u32, bool)>,
     commands: Option<Sender<Command>>,
     control: Option<JoinHandle<()>>,
     pub tuning: Tuning,
@@ -335,6 +413,8 @@ pub struct Radio {
     playback: Option<PathBuf>,
     /// The recording is to be played as soon as it is on the list.
     play: bool,
+    /// What is sent goes to no radio ([`How::sink`]).
+    pretends: bool,
 }
 
 fn lock(shared: &Mutex<Shared>) -> MutexGuard<'_, Shared> {
@@ -355,15 +435,17 @@ impl Radio {
             recording: None,
             recorded: Vec::new(),
             air: Air::new(tuning.frequency),
+            sending: None,
+            sent: Vec::new(),
             demodulation: tuning.demodulation,
             ended: false,
             searches: 0,
         }));
         let (commands, inbox) = channel();
-        let (theirs, ctx, playback) = (shared.clone(), ctx.clone(), how.play);
-        let (find, speed) = (how.discover, how.speed);
-        let control = std::thread::Builder::new().name("radio".into()).spawn(move || control(&inbox, &theirs, &ctx, find, speed)).ok();
-        Self { shared, commands: Some(commands), control, tuning, chosen: 0, wanted, searches: 0, play: playback.is_some(), playback }
+        let (theirs, ctx, playback) = (shared.clone(), ctx.clone(), how.play.clone());
+        let pretends = how.sink.is_some();
+        let control = std::thread::Builder::new().name("radio".into()).spawn(move || control(&inbox, &theirs, &ctx, &how)).ok();
+        Self { gains: Cell::new((tuning.lna, tuning.vga, tuning.amp)), shared, commands: Some(commands), control, tuning, chosen: 0, wanted, searches: 0, pretends, play: playback.is_some(), playback }
     }
 
     pub fn shared(&self) -> MutexGuard<'_, Shared> {
@@ -406,7 +488,11 @@ impl Radio {
     /// Once radios have been looked for: the one used last, if it is there.
     pub fn settle(&mut self) {
         let (searches, place) = {
-            let s = self.shared();
+            let mut s = self.shared();
+            // While something is sent nothing is heard, and time goes on.
+            if s.sending.is_some() {
+                s.air.tick();
+            }
             (s.searches, s.found.as_ref().and_then(|f| f.iter().position(|c| c.name() == self.wanted)))
         };
         if searches != self.searches {
@@ -455,10 +541,59 @@ impl Radio {
     pub fn tuned(&self) {
         let mut s = self.shared();
         s.demodulation = self.tuning.demodulation;
+        let gains = (self.tuning.lna, self.tuning.vga, self.tuning.amp);
+        if self.gains.replace(gains) != gains {
+            if let Some(rows) = &mut s.air.rows {
+                rows.learn_anew();
+            }
+        }
         let on = s.state != State::Off;
         drop(s);
         if on {
             self.send(Command::Tune(self.tuning.clone()));
+        }
+    }
+
+    /// Why nothing can be sent now; None: it can.
+    pub fn send_problem(&self) -> Option<String> {
+        let s = self.shared();
+        if s.sending.is_some() {
+            return Some("Something is being sent.".into());
+        }
+        if s.recording.is_some() {
+            return Some("The radio is recording. It cannot do both.".into());
+        }
+        if matches!(s.state, State::Starting | State::Stopping) {
+            return Some("The radio is starting or stopping.".into());
+        }
+        if self.pretends {
+            return None;
+        }
+        match s.found.as_ref().and_then(|f| f.get(self.chosen)) {
+            _ if s.looking || s.found.is_none() => Some("Looking for radios.".into()),
+            None => Some("No radio is plugged in. A HackRF or a Flipper Zero can send.".into()),
+            Some(Choice::Playback(_)) => Some("A played recording cannot send. Choose a radio on Live.".into()),
+            Some(c) if c.kind().is_some_and(RadioKind::can_transmit) => None,
+            Some(c) => Some(format!("{} only receives. A HackRF or a Flipper Zero can send.", c.name())),
+        }
+    }
+
+    /// Send it now. While the radio listens it stops for that, and goes on afterwards.
+    pub fn send_message(&mut self, m: Message) -> Result<(), String> {
+        if let Some(why) = self.send_problem().or_else(|| m.problem()) {
+            return Err(why);
+        }
+        let choice = self.choice().unwrap_or(Choice::Playback(PathBuf::new()));
+        let watch = Arc::new(TxWatch::default());
+        self.shared().sending = Some((watch.clone(), m.air_us(), Instant::now()));
+        self.send(Command::Send(choice, m, self.tuning.clone(), watch));
+        Ok(())
+    }
+
+    /// End what is being sent.
+    pub fn stop_sending(&self) {
+        if let Some((watch, ..)) = &self.shared().sending {
+            watch.stop();
         }
     }
 
@@ -485,6 +620,7 @@ impl Radio {
 impl Drop for Radio {
     /// The radio is stopped and closed before the program ends.
     fn drop(&mut self) {
+        self.stop_sending();
         self.commands = None;
         if let Some(c) = self.control.take() {
             let _ = c.join();
@@ -503,13 +639,14 @@ struct Run {
     worker: Option<JoinHandle<()>>,
 }
 
-fn control(inbox: &Receiver<Command>, shared: &Arc<Mutex<Shared>>, ctx: &Context, discover: fn() -> Discovery, speed: f64) {
+fn control(inbox: &Receiver<Command>, shared: &Arc<Mutex<Shared>>, ctx: &Context, how: &How) {
+    let speed = how.speed;
     let mut run: Option<Run> = None;
     loop {
         // While a radio is on, the size of its recording and the time go on.
         let command = if run.is_some() { inbox.recv_timeout(Duration::from_millis(100)) } else { inbox.recv().map_err(|_| RecvTimeoutError::Disconnected) };
         match command {
-            Ok(Command::Find) => find(shared, discover),
+            Ok(Command::Find) => find(shared, how.discover),
             Ok(Command::Start(choice, tuning)) => {
                 end(run.take(), shared);
                 match begin(&choice, &tuning, shared, ctx, speed) {
@@ -546,6 +683,7 @@ fn control(inbox: &Receiver<Command>, shared: &Arc<Mutex<Shared>>, ctx: &Context
                     recorded(done, shared);
                 }
             }
+            Ok(Command::Send(choice, m, tuning, watch)) => transmit(&choice, &m, &tuning, &watch, run.as_mut(), shared, how),
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => {
                 end(run.take(), shared);
@@ -572,6 +710,61 @@ fn control(inbox: &Receiver<Command>, shared: &Arc<Mutex<Shared>>, ctx: &Context
             lock(shared).state = State::Off;
         }
         ctx.request_repaint();
+    }
+}
+
+/// Send `m` with the radio that listens, or open the chosen one for it.
+fn transmit(choice: &Choice, m: &Message, tuning: &Tuning, watch: &Arc<TxWatch>, run: Option<&mut Run>, shared: &Mutex<Shared>, how: &How) {
+    let start_us = {
+        let mut s = lock(shared);
+        // The time line stands still while no radio is on.
+        if run.is_none() {
+            s.air.now_at = Instant::now();
+        }
+        s.air.tick();
+        s.air.now_us
+    };
+    let settings = TxSettings { modulation: m.modulation, vga_gain: tuning.power.vga.min(47), amp: tuning.power.amp };
+    let listening = run.and_then(|r| if let Source::Radio(r) = &mut r.source { Some(r) } else { None });
+    let result = match (&how.sink, listening, choice) {
+        (Some(sink), ..) => {
+            pretend(m, watch, how.speed);
+            sink.send(m.clone()).map_err(|e| anyhow::anyhow!("{e}"))
+        }
+        (None, Some(r), _) => r.transmit_watched(&m.pulses, m.frequency, &settings, Some(REST_US), watch),
+        (None, None, Choice::Radio(found)) => {
+            let (events, _) = channel();
+            match RadioDevice::new(found, events, None, false) {
+                Some(mut r) => r.transmit_watched(&m.pulses, m.frequency, &settings, Some(REST_US), watch),
+                None => Err(anyhow::anyhow!("This KAT-GUI was built without HackRF support.")),
+            }
+        }
+        (None, None, Choice::Playback(_)) => Err(anyhow::anyhow!("There is no radio.")),
+    };
+    let mut s = lock(shared);
+    s.air.tick();
+    s.sending = None;
+    match result {
+        Ok(()) => {
+            let long = if watch.is_stopped() { (m.air_us() as f32 * watch.share()) as u64 } else { m.air_us() };
+            // It began once the radio had been set up: it has just ended.
+            let end_us = s.air.now_us;
+            s.sent.push(Sent { what: m.what.clone(), at: chrono::Local::now(), frequency: m.frequency, start_us: end_us.saturating_sub(long).max(start_us), end_us, stopped: watch.is_stopped() });
+        }
+        Err(e) => s.trouble.push(format!("It was not sent. {e:#}")),
+    }
+}
+
+/// As long as sending `m` would take, at `speed`.
+fn pretend(m: &Message, watch: &TxWatch, speed: f64) {
+    let long = m.air_us() as f64 / speed;
+    let began = Instant::now();
+    while !watch.is_stopped() && (began.elapsed().as_micros() as f64) < long {
+        watch.tell(began.elapsed().as_micros() as usize, long as usize);
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    if !watch.is_stopped() {
+        watch.tell(1, 1);
     }
 }
 
@@ -737,12 +930,35 @@ mod tests {
     use super::*;
     use kat_core::capture::{Capture, StoredLevelDuration};
 
+    /// The noise is what is there nearly always: a press does not raise it, another gain does at once.
+    #[test]
+    fn the_noise_follows_the_gain_and_not_a_press() {
+        let mut rows = Rows::new(64, 2_000_000);
+        let push = |rows: &mut Rows, db: f32, n: usize| (0..n).for_each(|_| rows.push(RowAt { centre_hz: 433_920_000, ..RowAt::default() }, &[db; 64]));
+        push(&mut rows, -90.0, 100);
+        assert_eq!(rows.quiet_db(), -90.0);
+        push(&mut rows, -50.0, 30);
+        assert!(rows.quiet_db() < -87.0, "{}", rows.quiet_db());
+        push(&mut rows, -90.0, 60);
+        rows.learn_anew();
+        push(&mut rows, -70.0, LEARNING as usize);
+        assert!((rows.quiet_db() + 70.0).abs() < 1.0 && rows.peak[0] == -70.0, "{}", rows.quiet_db());
+        rows.learn_anew();
+        push(&mut rows, -95.0, LEARNING as usize);
+        assert!((rows.quiet_db() + 95.0).abs() < 1.0, "{}", rows.quiet_db());
+    }
+
     /// A Flipper reports pulses on a clock of its own, and sends no samples to set it by.
     #[test]
     fn presses_of_a_radio_without_samples_are_where_they_were_heard() {
         let none = || Discovery { radios: Vec::new(), problems: Vec::new() };
         let ctx = Context::default();
-        let radio = Radio::new(&ctx, Tuning::default(), String::new(), How { discover: none, ..How::default() });
+        let mut radio = Radio::new(&ctx, Tuning::default(), String::new(), How { discover: none, ..How::default() });
+        assert!(radio.send_problem().is_some(), "without a radio nothing is sent");
+        let m = Message { pulses: vec![LevelDuration::new(true, 500)], frequency: 433_920_000, modulation: TxModulation::Ook, what: "Test".into() };
+        assert!(radio.send_message(m.clone()).is_err() && m.problem().is_none());
+        assert!(Message { frequency: 43_392_000, ..m.clone() }.problem().is_some() && Message { pulses: Vec::new(), ..m.clone() }.problem().is_some());
+        assert!(Message { pulses: vec![LevelDuration::new(true, 61_000_000)], ..m }.problem().is_some());
         let heard = |now_us: u64, session: u64, end_us: u64| {
             {
                 let mut s = radio.shared();

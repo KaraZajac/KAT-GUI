@@ -42,7 +42,8 @@ pub fn show(ui: &mut Ui, radio: &mut Radio, sight: &mut Sight, library: &Library
         let air = &shared.air;
         let passed = f64::from(ui.input(|i| i.stable_dt).min(0.2));
         let view = sight.time(air, state == State::On, passed);
-        if let Some(pick) = lanes(ui, air, sight, library, p, flavour, &view, samples) {
+        let sent: Vec<(u64, u64)> = shared.sent.iter().map(|s| (s.start_us, s.end_us)).chain(shared.sending.iter().map(|(_, _, since)| (air.now_us.saturating_sub(since.elapsed().as_micros() as u64), air.now_us))).collect();
+        if let Some(pick) = lanes(ui, air, sight, library, p, flavour, &view, samples, &sent) {
             sight.chosen = Some(pick.press);
             if pick.twice {
                 go = Some(Go::Capture(pick.press));
@@ -81,7 +82,7 @@ fn tools(ui: &mut Ui, radio: &Radio, sight: &mut Sight, p: &Palette) {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn lanes(ui: &mut Ui, air: &Air, sight: &mut Sight, library: &Library, p: &Palette, flavour: Flavour, view: &View, samples: bool) -> Option<Pick> {
+fn lanes(ui: &mut Ui, air: &Air, sight: &mut Sight, library: &Library, p: &Palette, flavour: Flavour, view: &View, samples: bool, sent: &[(u64, u64)]) -> Option<Pick> {
     let rec = air.live.recording();
     // The remotes heard within the time on screen, the latest first; a remote's lane stays while it is there.
     let mut remotes: Vec<_> = rec.remotes().into_iter().filter(|r| r.2.last().is_some_and(|&i| rec.presses[i].end_us as f64 > view.start)).collect();
@@ -146,6 +147,11 @@ fn lanes(ui: &mut Ui, air: &Air, sight: &mut Sight, library: &Library, p: &Palet
         }
     }
     lanes::bursts(&draw, p, rec, view, body, bursts);
+    // While something was sent nothing was heard.
+    for &(a, z) in sent.iter().filter(|(a, z)| (*a as f64) < view.end() && *z as f64 > view.start) {
+        let r = Rect::from_x_y_ranges(view.x(a as f64, body)..=view.x(z as f64, body).max(view.x(a as f64, body) + 5.0), bursts.top() + 7.0..=bursts.bottom() - 7.0);
+        lanes::cell(&draw, p, r, p.peach, "Sent", bold(13.0));
+    }
     let chosen = sight.press(rec);
     let mut out = None;
     for ((protocol, number, presses), r) in remotes.iter().zip(&rows) {

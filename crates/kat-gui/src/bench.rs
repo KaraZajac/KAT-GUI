@@ -1,9 +1,13 @@
 //! A signal on the workbench: all bursts of one kind, the rules they are read by, and what comes out. The Reverse
 //! screen shows it.
 
+use crate::doc::Work;
 use crate::notes::{FieldNote, Reading};
+use eframe::egui::Context;
+use kat_core::analysis::check::{self, Check, Found};
 use kat_core::analysis::compare::Class;
-use kat_core::analysis::reverse::{self, Bit, Burst, Code, Columns, Fit, Rules, Table};
+use kat_core::analysis::reverse::{self, Bit, Burst, Code, Columns, Fit, Lengths, Rules, Table};
+use kat_core::edit::Read;
 use kat_core::parts::{self, Part, Slice};
 use kat_core::protocols::protocol_info;
 use kat_core::recording::Recording;
@@ -16,6 +20,34 @@ use std::sync::Arc;
 pub enum Topic {
     Kind(usize),
     Stretch(u64, u64),
+}
+
+/// A checksum of the frame, and in how many of the presses it holds.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Checked {
+    pub check: Check,
+    pub holds: usize,
+    pub of: usize,
+}
+
+/// What a field of the frame is.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Is {
+    /// It was given a name; its place among [`Bench::fields`].
+    Named(usize),
+    /// Its place among [`Bench::checks`].
+    Check(usize),
+    /// What its bits do from press to press.
+    Plain(Class),
+}
+
+/// A field of the frame as it is shown.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Field {
+    pub first: usize,
+    pub last: usize,
+    pub name: String,
+    pub is: Is,
 }
 
 pub struct Bench {
@@ -39,6 +71,15 @@ pub struct Bench {
     pub picked: Option<(usize, usize)>,
     pub naming: String,
     pub fields: Vec<FieldNote>,
+    /// The checksums of the frame: those that were found, or the ones set by hand. And others that could be.
+    pub checks: Vec<Checked>,
+    pub perhaps: Vec<Checked>,
+    pub by_hand: bool,
+    search: Option<(u64, Work<Vec<Found>>)>,
+    searched: Option<u64>,
+    lengths: Lengths,
+    /// When the bits of a row begin and end, once that was asked for.
+    placed: HashMap<usize, Arc<Vec<(f64, f64)>>>,
     /// Protocols with pulses like these, and the one that reads it.
     pub similar: Vec<String>,
     pub protocol: Option<String>,
@@ -81,15 +122,25 @@ impl Bench {
             picked: None,
             naming: String::new(),
             fields: saved.map_or(Vec::new(), |r| r.fields.clone()),
+            checks: Vec::new(),
+            perhaps: Vec::new(),
+            by_hand: false,
+            search: None,
+            searched: None,
+            lengths: Lengths::of(&[], &start),
+            placed: HashMap::new(),
             similar: measured.similar.iter().map(|k| k.name.to_string()).collect(),
             protocol: frame.map(|f| f.protocol.clone()),
             version: 0,
             parts,
         };
-        bench.cut(rec);
+        bench.cut_with(rec, false);
         bench.found = bench.as_decoded(rec, reverse::guess(&bench.bursts, hint, clock).unwrap_or(start));
         bench.rules = saved.map_or(bench.found, |r| r.rules);
-        bench.read();
+        bench.cut(rec);
+        if let Some(checks) = saved.and_then(|r| r.checks.clone()) {
+            bench.set_checks(checks);
+        }
         // Something to look at in the panel beside it: what changes.
         let varies = bench.columns.fields.iter().find(|f| f.class != Class::Fixed);
         bench.picked = varies.map(|f| (f.start, f.start + f.len - 1));
@@ -106,9 +157,16 @@ impl Bench {
         Rules { flip: !want.is_empty() && !has(false) && has(true), ..rules }
     }
 
-    /// Cut the parts into bursts at the pause.
+    /// Cut the parts into bursts: at the pause, and where the frame begins again without one.
     pub fn cut(&mut self, rec: &Recording) {
+        self.cut_with(rec, true);
+    }
+
+    fn cut_with(&mut self, rec: &Recording, repeats: bool) {
         self.slices = parts::slices(rec, &self.parts, &self.of, self.pause_us);
+        if repeats {
+            self.slices = parts::cut_repeats(rec, std::mem::take(&mut self.slices), &self.rules);
+        }
         self.bursts = self.slices.iter().map(|s| Burst { pulses: parts::stored(rec, s.pulses.clone()), press: s.part }).collect();
         self.read();
     }
@@ -117,11 +175,124 @@ impl Bench {
     pub fn read(&mut self) {
         self.table = reverse::read(&self.bursts, &self.rules);
         self.fit = reverse::judge(&self.bursts, &self.rules, &self.table);
-        let presses: Vec<usize> = self.slices.iter().map(|s| s.part).collect();
-        self.columns = reverse::columns(&self.table, &presses, |p| self.names.get(&p).cloned());
+        self.lengths = Lengths::of(&self.bursts, &self.rules);
+        self.columns = reverse::columns(&self.table, &self.presses(), |p| self.names.get(&p).cloned());
         let last = self.table.columns.saturating_sub(1);
         self.picked = self.picked.filter(|(a, _)| *a <= last).map(|(a, z)| (a, z.min(last)));
+        self.placed.clear();
         self.version += 1;
+    }
+
+    /// When each bit of a row begins and ends in the recording (µs).
+    pub fn places(&mut self, rec: &Recording, row: usize) -> Arc<Vec<(f64, f64)>> {
+        let (slice, burst, r) = (&self.slices[row], &self.bursts[row], &self.table.rows[row]);
+        let of = || {
+            let start = rec.starts[slice.pulses.start] as f64;
+            let all = reverse::places(&burst.pulses, &self.rules);
+            Arc::new(all.into_iter().skip(r.first).take(r.bits.len()).map(|b| (start + b.1, start + b.2)).collect())
+        };
+        self.placed.entry(row).or_insert_with(of).clone()
+    }
+
+    /// Whether checksum `i` holds in a row; None: some of the bits it needs are not there.
+    pub fn holds(&self, row: usize, i: usize) -> Option<bool> {
+        let r = self.table.rows.get(row).filter(|r| r.at == 0)?;
+        let check = &self.checks.get(i)?.check;
+        Some(check.holds(&check.readable(&r.bits)?))
+    }
+
+    /// The press each burst is of.
+    fn presses(&self) -> Vec<usize> {
+        self.slices.iter().map(|s| s.part).collect()
+    }
+
+    /// The presses whose frames are whole and can be compared: each with its row and its bits.
+    pub fn frames(&self) -> Vec<(usize, usize, Vec<bool>)> {
+        reverse::frames(&self.table, &self.presses())
+    }
+
+    /// Look for checksums in the frames as they are read now, on a thread of its own. Call it for as long as the bench is
+    /// on screen.
+    pub fn look_for_checks(&mut self, ctx: &Context) {
+        if self.searched == Some(self.version) {
+            return;
+        }
+        if self.search.is_none() {
+            let frames: Vec<Vec<bool>> = self.frames().into_iter().map(|f| f.2).collect();
+            self.search = Some((self.version, Work::start(move || check::find(&frames))));
+        }
+        let Some((version, work)) = &mut self.search else { return };
+        let (version, Some(found)) = (*version, work.look(ctx).cloned()) else { return };
+        self.search = None;
+        // The bits are others by now: once more.
+        if version != self.version {
+            ctx.request_repaint();
+            return;
+        }
+        self.searched = Some(version);
+        let of = |f: &Found| Checked { check: f.check, holds: f.holds, of: f.of };
+        let (sure, others): (Vec<&Found>, Vec<&Found>) = found.iter().partition(|f| f.is_sure());
+        if self.by_hand {
+            let checks = self.checks.iter().map(|c| c.check).collect();
+            self.set_checks(checks);
+            self.perhaps = found.iter().map(of).filter(|c| self.checks.iter().all(|o| o.check != c.check)).collect();
+        } else {
+            self.checks = sure.into_iter().map(of).collect();
+            self.perhaps = others.into_iter().map(of).collect();
+        }
+    }
+
+    pub fn is_searching(&self) -> bool {
+        self.search.is_some()
+    }
+
+    /// How often a checksum holds in the frames.
+    pub fn count(&self, check: Check) -> Checked {
+        let frames = self.frames();
+        Checked { check, holds: frames.iter().filter(|f| check.holds(&f.2)).count(), of: frames.len() }
+    }
+
+    /// The frame has these checksums, whatever is found.
+    pub fn set_checks(&mut self, checks: Vec<Check>) {
+        self.checks = checks.into_iter().map(|c| self.count(c)).collect();
+        self.by_hand = true;
+    }
+
+    /// The frame has the checksums that are found.
+    pub fn found_checks(&mut self) {
+        (self.by_hand, self.searched) = (false, None);
+    }
+
+    /// The fields of the frame, from the first bit to the last: those with a name, the checksums, and what the bits between
+    /// them do.
+    pub fn shown(&self) -> Vec<Field> {
+        let of = |c: usize| -> Option<Is> {
+            let named = self.fields.iter().position(|f| (f.first..=f.last).contains(&c)).map(Is::Named);
+            let check = || self.checks.iter().position(|k| (k.check.at..k.check.at + k.check.bits).contains(&c)).map(Is::Check);
+            let plain = || self.columns.fields.iter().find(|f| (f.start..f.start + f.len).contains(&c)).map(|f| Is::Plain(f.class));
+            named.or_else(check).or_else(plain)
+        };
+        let mut out: Vec<Field> = Vec::new();
+        for c in 0..self.table.columns {
+            let Some(is) = of(c) else { continue };
+            match out.last_mut() {
+                Some(f) if f.last + 1 == c && f.is == is => f.last = c,
+                _ => {
+                    let name = match is {
+                        Is::Named(i) => self.fields[i].name.clone(),
+                        Is::Check(i) => self.checks[i].check.name(),
+                        Is::Plain(class) => class_name(class).to_string(),
+                    };
+                    out.push(Field { first: c, last: c, name, is });
+                }
+            }
+        }
+        out
+    }
+
+    /// Everything that is needed to put a press together again.
+    pub fn read_as<'a>(&'a self, rec: &'a Recording) -> Read<'a> {
+        Read { rec, parts: &self.parts, slices: &self.slices, table: &self.table, rules: &self.rules, lengths: self.lengths }
     }
 
     /// Read in another line code, with the clock and the place to begin that suit it best.
@@ -171,6 +342,11 @@ impl Bench {
 
     /// What a field does from press to press, in words.
     pub fn does(&self, (first, last): (usize, usize)) -> Option<String> {
+        if let Some(k) = self.checks.iter().find(|k| (k.check.at, k.check.at + k.check.bits - 1) == (first, last)) {
+            let details = Some(k.check.details()).filter(|d| !d.is_empty()).map_or(String::new(), |d| format!(" ({d})"));
+            let gap = k.check.without.map_or(String::new(), |(a, z)| format!(" without {} to {z}", a + 1));
+            return Some(format!("{}{details} over bits {} to {}{gap}. It holds in {}.", k.check.name(), k.check.from + 1, k.check.to, k.often()));
+        }
         let f = self.columns.fields.iter().find(|f| f.start <= first && last < f.start + f.len)?;
         Some(match f.class {
             Class::Fixed => "The same in every press.".into(),
@@ -207,7 +383,8 @@ impl Bench {
 
     /// What is kept of it in the notes; None: nothing was changed by hand.
     pub fn reading(&self) -> Option<Reading> {
-        (self.is_changed() || !self.fields.is_empty()).then(|| Reading { signal: self.key.clone(), pause_us: self.pause_us, rules: self.rules, fields: self.fields.clone() })
+        let checks = self.by_hand.then(|| self.checks.iter().map(|c| c.check).collect());
+        (self.is_changed() || !self.fields.is_empty() || self.by_hand).then(|| Reading { signal: self.key.clone(), pause_us: self.pause_us, rules: self.rules, fields: self.fields.clone(), checks })
     }
 
     pub fn key(&self) -> &str {
@@ -236,6 +413,28 @@ impl Bench {
             out.push('\n');
         }
         out
+    }
+}
+
+impl Checked {
+    /// "all 15 presses", "12 of 15 presses".
+    pub fn often(&self) -> String {
+        match (self.holds, self.of) {
+            (_, 1) => if self.holds == 1 { "the one press there is".into() } else { "none".into() },
+            (h, n) if h == n => format!("all {n} presses"),
+            (h, n) => format!("{h} of {n} presses"),
+        }
+    }
+}
+
+/// What bits do from press to press, in a word.
+pub fn class_name(class: Class) -> &'static str {
+    match class {
+        Class::Fixed => "Same",
+        Class::Counter(_) => "Counts",
+        Class::Group { .. } => "Button",
+        Class::Rare => "Rarely",
+        Class::EveryTime | Class::Varies => "Changes",
     }
 }
 

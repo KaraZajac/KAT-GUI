@@ -9,10 +9,9 @@ publish = false
 
 [dependencies]
 # KAT's signal core, shared with KAT and KAT Mobile: decoders, receive pipeline, file formats, analysis.
-kat-core = { git = "https://github.com/KaraZajac/kat-core", tag = "v1.2.1" }
-# KAT's radios, from the same repository and at the same version. Without the feature `transmit`: this
-# program holds no code that could send anything.
-kat-radio = { git = "https://github.com/KaraZajac/kat-core", tag = "v1.2.1", default-features = false }
+kat-core = { git = "https://github.com/KaraZajac/kat-core", tag = "v1.3.0" }
+# KAT's radios, from the same repository and at the same version. `transmit`: the Edit screen sends.
+kat-radio = { git = "https://github.com/KaraZajac/kat-core", tag = "v1.3.0", default-features = false, features = ["transmit"] }
 eframe = { version = "0.38", default-features = false, features = ["accesskit", "clipboard", "glow", "links", "wayland", "x11"] }
 # The system's own "open file" dialog.
 rfd = "0.18"

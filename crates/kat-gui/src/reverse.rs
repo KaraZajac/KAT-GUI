@@ -1,13 +1,12 @@
 //! The Reverse screen: from pulses to bits to fields. Every step can be set by hand, and every burst of the signal
 //! shows at once whether it was right.
 
-use crate::bench::{Bench, Topic};
+use crate::bench::{Bench, Field, Is, Topic};
 use crate::capture;
 use crate::doc::Doc;
 use crate::lanes;
 use crate::theme::{self, bold, mono, mono_bold, table, wide, Flavour, Palette};
 use eframe::egui::{self, Align2, Button, CentralPanel, Color32, ColorImage, ComboBox, CursorIcon, DragValue, Margin, Panel, Pos2, Rect, RichText, ScrollArea, Sense, Slider, Stroke, StrokeKind, TextureHandle, TextureOptions, Ui};
-use kat_core::analysis::compare::Class;
 use kat_core::analysis::reverse::{Before, Code, LineUp};
 use kat_core::recording::Kind;
 
@@ -18,12 +17,13 @@ const NAMES: f32 = 104.0;
 const FIELDS: f32 = 34.0;
 const CHANGES: f32 = 44.0;
 /// The height of a burst's row of bits.
-const ROW: std::ops::RangeInclusive<f32> = 5.0..=15.0;
+const ROW: std::ops::RangeInclusive<f32> = 5.0..=20.0;
 
 /// What a button of the screen leads to.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Go {
     Analysis,
+    Edit,
     /// The place in the recording (µs) to be seen in Capture.
     Waveform(u64),
     /// The bits, as a file.
@@ -42,6 +42,9 @@ pub fn show(ui: &mut Ui, doc: &mut Doc, p: &Palette, flavour: Flavour, picture: 
     let topic = if doc.rec.kind == Kind::Key { None } else { doc.topic(ui.ctx()) };
     let taken = topic.and_then(|t| doc.take_bench(ui.ctx(), t));
     let (mut bench, mut changed) = (taken.flatten(), false);
+    if let Some(b) = &mut bench {
+        b.look_for_checks(ui.ctx());
+    }
     let working = topic.is_none() || topic.is_some_and(|t| !matches!(t, Topic::Stretch(..))) && bench.is_none();
     Panel::right("reverse-side").exact_size(292.0).resizable(false).frame(egui::Frame::new().fill(p.mantle).inner_margin(Margin::same(16))).show(ui, |ui| {
         if let Some(b) = &mut bench {
@@ -55,7 +58,7 @@ pub fn show(ui: &mut Ui, doc: &mut Doc, p: &Palette, flavour: Flavour, picture: 
         }
         egui::Frame::new().inner_margin(Margin { left: 16, right: 16, top: 12, bottom: 16 }).show(ui, |ui| {
             ui.spacing_mut().item_spacing = egui::vec2(10.0, 12.0);
-            kinds(ui, doc, p, topic);
+            kinds(ui, doc, p, topic, "From pulses to fields");
             let Some(b) = &mut bench else {
                 let words = if working { "Reading the bursts" } else { "There are no pulses in this stretch." };
                 ui.painter().text(ui.available_rect_before_wrap().center(), Align2::CENTER_CENTER, words, theme::body(16.0), p.subtext);
@@ -79,10 +82,10 @@ pub fn show(ui: &mut Ui, doc: &mut Doc, p: &Palette, flavour: Flavour, picture: 
 }
 
 /// The title, and a button for each kind of signal in the recording.
-fn kinds(ui: &mut Ui, doc: &mut Doc, p: &Palette, topic: Option<Topic>) {
+pub fn kinds(ui: &mut Ui, doc: &mut Doc, p: &Palette, topic: Option<Topic>, title: &str) {
     let (Some(kinds), Some(parts)) = (doc.kinds(ui.ctx()), doc.parts(ui.ctx())) else { return };
     ui.horizontal(|ui| {
-        ui.label(RichText::new("From pulses to fields").font(bold(16.0)));
+        ui.label(RichText::new(title).font(bold(16.0)));
         ui.add_space(8.0);
         ScrollArea::horizontal().id_salt("kinds").show(ui, |ui| {
             ui.horizontal(|ui| {
@@ -324,17 +327,7 @@ fn line_up_name(way: LineUp) -> &'static str {
 
 /// The colour of the named fields, one after the other.
 fn field_color(p: &Palette, i: usize) -> Color32 {
-    [p.teal, p.blue, p.yellow, p.peach, p.green][i % 5]
-}
-
-fn class_name(class: Class) -> &'static str {
-    match class {
-        Class::Fixed => "Same",
-        Class::Counter(_) => "Counts",
-        Class::Group { .. } => "Button",
-        Class::Rare => "Rarely",
-        Class::EveryTime | Class::Varies => "Changes",
-    }
+    [p.teal, p.blue, p.yellow, p.peach][i % 4]
 }
 
 /// Every burst, bit by bit.
@@ -412,18 +405,22 @@ fn bits(ui: &mut Ui, doc: &mut Doc, b: &mut Bench, p: &Palette, flavour: Flavour
     go
 }
 
+/// The fields of the frame, each with its colour: those with a name, and the checksums.
+pub fn colored(b: &Bench, p: &Palette) -> Vec<(Field, Option<Color32>)> {
+    let color = |f: &Field| match f.is {
+        Is::Named(i) => Some(field_color(p, i)),
+        Is::Check(_) => Some(p.green),
+        Is::Plain(_) => None,
+    };
+    b.shown().into_iter().map(|f| (f.clone(), color(&f))).collect()
+}
+
 /// The fields over the bits: what the columns do by themselves, quiet, and over it the ones that have a name.
 fn field_row(ui: &mut Ui, b: &mut Bench, p: &Palette, across: Rect, x: &dyn Fn(usize) -> f32) {
     let place = |a: usize, z: usize| Rect::from_min_max(Pos2::new(x(a), across.top() + 1.0), Pos2::new((x(z + 1) - 1.5).max(x(a) + 1.0), across.bottom() - 6.0));
     let mut pick = None;
-    let quiet: Vec<(usize, usize, &'static str)> = b.columns.fields.iter().map(|f| (f.start, f.start + f.len - 1, class_name(f.class))).collect();
-    let named: Vec<(usize, usize, String)> = b.fields.iter().filter(|f| f.last < b.table.columns).map(|f| (f.first, f.last, f.name.clone())).collect();
-    let covered = |a: usize, z: usize| named.iter().any(|(f, l, _)| *f <= z && *l >= a);
-    for (a, z, name) in quiet.into_iter().filter(|(a, z, _)| !covered(*a, *z)) {
-        pick = field_button(ui, p, place(a, z), name, None).then_some((a, z)).or(pick);
-    }
-    for (i, (a, z, name)) in named.iter().enumerate() {
-        pick = field_button(ui, p, place(*a, *z), name, Some(field_color(p, i))).then_some((*a, *z)).or(pick);
+    for (f, color) in colored(b, p) {
+        pick = field_button(ui, p, place(f.first, f.last), &f.name, color).then_some((f.first, f.last)).or(pick);
     }
     if pick.is_some() {
         b.picked = pick;
@@ -461,16 +458,16 @@ fn press_names(ui: &mut Ui, doc: &mut Doc, b: &Bench, p: &Palette, rect: Rect, a
         if from > 0 {
             painter.hline(rect.x_range(), top, Stroke::new(if high * (to - from) as f32 > 12.0 { 2.0 } else { 1.0 }, p.mantle));
         }
-        let middle = ((top + bottom) / 2.0).max(free);
-        // As many names as there is room for.
-        if middle >= free && middle - 8.0 < bottom.max(top + 16.0) {
+        let middle = (top + bottom) / 2.0;
+        // As many names as there is room for, each beside its own bursts.
+        if middle - 8.5 >= free {
             let place = Rect::from_min_max(Pos2::new(rect.left(), middle - 9.0), Pos2::new(area.left() - 6.0, middle + 9.0));
             let click = ui.interact(place, ui.scope_id().with(("press", part)), Sense::click());
             click.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Bursts of {}: {}", part + 1, b.name(part))));
             let on = b.part(part).is_some_and(|q| q.press.is_some() && q.press == shown);
             let color = if on || click.hovered() { p.text } else { p.subtext };
             painter.with_clip_rect(place).text(place.left_center(), Align2::LEFT_CENTER, b.name(part), if on { bold(13.0) } else { theme::body(13.0) }, color);
-            free = middle + 17.0;
+            free = middle + 8.5;
             if click.clicked() {
                 look = b.part(part).cloned();
             }
@@ -592,9 +589,17 @@ fn side(ui: &mut Ui, doc: &mut Doc, b: &mut Bench, p: &Palette, changed: &mut bo
 fn looks_like(ui: &mut Ui, doc: &Doc, b: &Bench, p: &Palette, go: &mut Option<Go>) {
     ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
         ui.spacing_mut().item_spacing.y = 10.0;
-        if wide(ui, true, Button::new("Export the bits"), 38.0).on_hover_text("Every burst's bits and named fields, as a table for a spreadsheet").clicked() {
-            *go = Some(Go::Export(b.as_csv(&doc.rec)));
-        }
+        ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), 38.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+            let half = egui::vec2((ui.available_width() - 8.0) / 2.0, 38.0);
+            ui.spacing_mut().item_spacing.x = 8.0;
+            if ui.add_sized(half, Button::new("Export bits")).on_hover_text("Every burst's bits and named fields, as a table for a spreadsheet").clicked() {
+                *go = Some(Go::Export(b.as_csv(&doc.rec)));
+            }
+            let edit = Button::new(RichText::new("Change, send").font(bold(14.0)).color(p.on_accent)).fill(p.mauve).stroke(Stroke::NONE);
+            if ui.add_sized(half, edit).on_hover_text("Change the bits of a press, and send it").clicked() {
+                *go = Some(Go::Edit);
+            }
+        });
         let (color, words) = match &b.protocol {
             Some(name) => (p.green, format!("This is {name}: KAT has a decoder that reads it.")),
             None if b.similar.is_empty() => (p.yellow, "KAT has no decoder for this, and knows none with pulses like these.".to_string()),

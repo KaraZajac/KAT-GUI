@@ -8,7 +8,9 @@ mod app;
 mod bench;
 mod capture;
 mod doc;
+mod edit;
 mod fall;
+mod frame;
 mod lanes;
 mod library;
 mod live;
@@ -37,7 +39,8 @@ Usage: kat-gui [RECORDING]...
 
 Opens Flipper .sub files and IQ recordings (.cs8, .cu8, .cf32, .C8, .C16).
 Without one it starts with the radio: a HackRF, an RTL-SDR, a Flipper Zero, or
-what SoapySDR drives. It only receives.
+what SoapySDR drives. A HackRF and a Flipper Zero can send too, from the
+screen Edit.
 
 --play offers an IQ recording beside the radios, and plays it as if one heard it.";
 

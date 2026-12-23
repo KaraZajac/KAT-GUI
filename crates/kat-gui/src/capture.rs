@@ -1,9 +1,11 @@
 //! The Capture screen: one recording's carrier with its bits, bytes and frames in lanes under it, and
 //! the next press lined up below.
 
+use crate::bench::Is;
 use crate::doc::Doc;
 use crate::lanes::{self, cell, NAMES, RULER};
 use crate::library::Library;
+use crate::reverse::colored;
 use crate::session;
 use crate::theme::{body, bold, facts, mono, mono_bold, tag, warning, Palette};
 use crate::time::{length, seconds, View};
@@ -20,7 +22,9 @@ const LANE: f32 = 44.0;
 /// Room for the whole session under the lanes.
 const OVERVIEW: f32 = 118.0;
 
-pub fn show(ui: &mut Ui, doc: &mut Doc, library: &Library, p: &Palette) {
+/// Whether the press in view is to be changed and sent.
+pub fn show(ui: &mut Ui, doc: &mut Doc, library: &Library, p: &Palette) -> bool {
+    let mut edit = false;
     Panel::right("capture-side")
         .exact_size(292.0)
         .resizable(false)
@@ -33,10 +37,11 @@ pub fn show(ui: &mut Ui, doc: &mut Doc, library: &Library, p: &Palette) {
         }
         ui.spacing_mut().item_spacing.y = 0.0;
         keys(ui, doc);
-        tools(ui, doc, p);
+        edit = tools(ui, doc, p);
         lanes(ui, doc, p);
         overview(ui, doc, p);
     });
+    edit
 }
 
 /// A saved key has a frame and no signal to draw.
@@ -80,8 +85,9 @@ fn keys(ui: &mut Ui, doc: &mut Doc) {
     }
 }
 
-fn tools(ui: &mut Ui, doc: &mut Doc, p: &Palette) {
+fn tools(ui: &mut Ui, doc: &mut Doc, p: &Palette) -> bool {
     let total = doc.total();
+    let mut edit = false;
     egui::Frame::new().inner_margin(Margin::symmetric(16, 10)).show(ui, |ui| {
         ui.spacing_mut().item_spacing.y = 6.0;
         ui.horizontal_wrapped(|ui| {
@@ -105,9 +111,11 @@ fn tools(ui: &mut Ui, doc: &mut Doc, p: &Palette) {
             if ui.add_enabled(doc.rec.presses.len() > 1, Button::new("Compare with next press").fill(fill)).clicked() {
                 doc.compare = !doc.compare;
             }
+            edit = ui.button("Change and send").on_hover_text("Change its bits, or send it as it is").clicked();
             lanes::at_the_end(ui, p, &format!("{} shown", length(doc.view.width)));
         });
     });
+    edit
 }
 
 /// The frame of the next press that stands where `frame` does in its own, and how much later it is.
@@ -143,7 +151,7 @@ fn lanes(ui: &mut Ui, doc: &mut Doc, p: &Palette) {
     let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), height), Sense::hover());
     let partner = doc.compare.then(|| partner(doc)).flatten();
     // The carriers share the height the other lanes leave.
-    let shown = [("Bits", p.blue, doc.lanes.bits), ("Bytes", p.green, doc.lanes.bytes), ("Frame", p.teal, doc.lanes.frame)];
+    let shown = [("Bits", p.blue, doc.lanes.bits), ("Bytes", p.green, doc.lanes.bytes), ("Fields", p.yellow, doc.lanes.fields), ("Frame", p.teal, doc.lanes.frame)];
     let fixed = RULER + LANE * (shown.len() + usize::from(partner.is_some())) as f32;
     let left = (height - fixed).max(100.0);
     let tall = if partner.is_some() { left * 0.55 } else { left };
@@ -193,7 +201,10 @@ fn lanes(ui: &mut Ui, doc: &mut Doc, p: &Palette) {
         }
     }
     wave::draw(&draw, &doc.rec, &view, trace, p.mauve, 1.8);
-    decoded_lanes(&draw, doc, p, &view, body, &decoded, shown.map(|s| s.2));
+    decoded_lanes(&draw, doc, p, &view, body, &[decoded[0], decoded[1], decoded[3]], [shown[0].2, shown[1].2, shown[3].2]);
+    if doc.lanes.fields {
+        fields(ui, &draw, doc, p, &view, body, decoded[2]);
+    }
     if let (Some((a, b)), Some(other)) = (next, partner) {
         let shifted = View { start: view.start + other.later, width: view.width };
         wave::draw(&draw, &doc.rec, &shifted, line_of(a), p.peach, 1.8);
@@ -246,6 +257,7 @@ fn toggle(ui: &mut Ui, doc: &mut Doc, p: &Palette, title: &str, color: Color32, 
         let which = match title {
             "Bits" => &mut lanes.bits,
             "Bytes" => &mut lanes.bytes,
+            "Fields" => &mut lanes.fields,
             _ => &mut lanes.frame,
         };
         *which = !on;
@@ -280,6 +292,54 @@ fn decoded_lanes(draw: &egui::Painter, doc: &mut Doc, p: &Palette, view: &View, 
             bytes(draw, p, &line, view, body, rects[1], &|_, _| p.green);
         }
     }
+}
+
+/// What the bits are, as Reverse has them: the fields with a name, the checksums and whether they hold, and what the others
+/// do from press to press. For a signal that no decoder reads as well.
+fn fields(ui: &Ui, draw: &egui::Painter, doc: &mut Doc, p: &Palette, view: &View, body: Rect, lane: Rect) {
+    let Some(topic) = doc.topic(ui.ctx()) else { return };
+    let Some(taken) = doc.take_bench(ui.ctx(), topic) else { return };
+    let Some(mut b) = taken else { return };
+    b.look_for_checks(ui.ctx());
+    let rec = doc.rec.clone();
+    let shown = colored(&b, p);
+    let y = lane.top() + 6.0..=lane.bottom() - 6.0;
+    let at = |from: f64, to: f64| Rect::from_x_y_ranges(view.x(from, body)..=view.x(to, body), y.clone());
+    for row in 0..b.slices.len() {
+        let pulses = b.slices[row].pulses.clone();
+        let (from, to) = (rec.starts[pulses.start] as f64, rec.starts[pulses.end] as f64);
+        if to < view.start || from > view.end() {
+            continue;
+        }
+        if at(from, to).width() < 60.0 {
+            cell(draw, p, at(from, to), p.surface2, "", mono(12.0));
+            continue;
+        }
+        let (bits, first) = (b.places(&rec, row), b.table.rows[row].at);
+        let place = |c: usize| c.checked_sub(first).and_then(|i| bits.get(i));
+        for (f, color) in &shown {
+            let (Some(a), Some(z)) = (place(f.first.max(first)), place(f.last)) else { continue };
+            let r = at(a.0, z.1).shrink2(egui::vec2(0.75, 0.0));
+            if r.right() < body.left() || r.left() > body.right() {
+                continue;
+            }
+            let value = b.value(row, (f.first, f.last));
+            // A checksum says whether it holds here.
+            let holds = if let Is::Check(i) = f.is { b.holds(row, i) } else { None };
+            let (color, mark) = match holds {
+                Some(true) => (p.green, " holds"),
+                Some(false) => (p.red, " fails"),
+                None => (color.unwrap_or(p.surface2), ""),
+            };
+            // As much of it as there is room for.
+            let words = [format!("{} {value}{mark}", f.name), format!("{value}{mark}"), value];
+            let font = bold(13.0);
+            let seen = r.intersect(body);
+            let text = words.into_iter().find(|w| lanes::fits(draw, &font, 8.0, seen, w)).unwrap_or_default();
+            cell(draw, p, r, color, &text, font);
+        }
+    }
+    doc.put_back(topic, b, false);
 }
 
 fn bits(draw: &egui::Painter, p: &Palette, line: &Line, view: &View, body: Rect, lane: Rect) {

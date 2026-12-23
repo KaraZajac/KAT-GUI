@@ -6,7 +6,7 @@ use crate::notes::Mark;
 use crate::radio::{How, Radio, State, Tuning};
 use crate::receiver::{self, Go, Sight};
 use crate::theme::{self, bold, Flavour, Palette};
-use crate::{analysis, capture, live, remotes, reverse, session, waterfall};
+use crate::{analysis, capture, edit, live, remotes, reverse, session, waterfall};
 use eframe::egui::{self, Button, CentralPanel, Context, Margin, Panel, Pos2, RichText, ScrollArea, Sense, Shape, Stroke, Ui};
 use kat_core::recording::{IqSettings, Kind, Recording};
 use serde::{Deserialize, Serialize};
@@ -23,6 +23,7 @@ pub enum Screen {
     Capture,
     Analysis,
     Reverse,
+    Edit,
     Remotes,
 }
 
@@ -38,13 +39,14 @@ impl Screen {
     }
 }
 
-const SCREENS: [(Screen, &str); 7] = [
+const SCREENS: [(Screen, &str); 8] = [
     (Screen::Live, "Live"),
     (Screen::Waterfall, "Waterfall"),
     (Screen::Session, "Session"),
     (Screen::Capture, "Capture"),
     (Screen::Analysis, "Analysis"),
     (Screen::Reverse, "Reverse"),
+    (Screen::Edit, "Edit"),
     (Screen::Remotes, "Remotes"),
 ];
 
@@ -90,9 +92,9 @@ struct Load {
     path: PathBuf,
     /// Its place among everything opened in this run: the tabs keep it.
     order: usize,
-    /// Show it as soon as it is there (the first of the files opened together), and this press of it.
+    /// Show it as soon as it is there (the first of the files opened together), and this press of it on that screen.
     show: bool,
-    press: Option<usize>,
+    press: Option<(usize, Screen)>,
     result: Receiver<Result<Loaded, String>>,
 }
 
@@ -218,10 +220,11 @@ impl App {
             // looked at as before.
             loaded.changed |= !loaded.notes.is_empty();
             let same = old.is_live().then_some((old.view, old.head, old.range));
+            let attempts = std::mem::take(&mut self.docs[place].attempts);
             self.docs[place] = Doc::new(loaded, order);
             if let Some((view, head, range)) = same {
                 let doc = &mut self.docs[place];
-                (doc.view, doc.head, doc.range) = (view, head, range);
+                (doc.view, doc.head, doc.range, doc.attempts) = (view, head, range, attempts);
             }
             return;
         }
@@ -279,9 +282,9 @@ impl App {
             match result {
                 Ok(loaded) => {
                     self.arrive(loaded, order, show);
-                    if let (Some(press), Some(doc)) = (press, self.docs.iter_mut().find(|d| d.order == order)) {
+                    if let (Some((press, screen)), Some(doc)) = (press, self.docs.iter_mut().find(|d| d.order == order)) {
                         doc.go_to(press);
-                        self.screen = Screen::Capture;
+                        self.screen = screen;
                     }
                 }
                 Err(e) => self.complain(format!("{name} did not open. {e}")),
@@ -349,13 +352,14 @@ impl App {
         }
     }
 
-    /// Show press `n` of a recording in Capture, and open it first if it is not.
-    fn show_press(&mut self, id: &str, path: &Path, n: usize) {
+    /// Show press `n` of a recording on a screen, and open it first if it is not.
+    fn show_press(&mut self, id: &str, path: &Path, n: usize, screen: Screen) {
         if let Some(i) = self.docs.iter().position(|d| d.id() == id && n < d.rec.presses.len()) {
             self.docs[i].go_to(n);
-            (self.active, self.reveal, self.screen) = (i, true, Screen::Capture);
+            (self.active, self.reveal, self.screen) = (i, true, screen);
         } else if self.radio.shared().air.id == id {
             self.look_closer(Go::Capture(n));
+            self.screen = screen;
         } else if path.as_os_str().is_empty() {
             self.told.push(Note { text: "The radio heard this press, and no recording of it was saved.".into(), bad: true });
         } else if !path.exists() {
@@ -363,11 +367,17 @@ impl App {
         } else {
             self.open(&[path.to_path_buf()]);
             match self.loads.iter_mut().find(|l| l.path == path) {
-                Some(load) => load.press = Some(n),
+                Some(load) => load.press = Some((n, screen)),
                 // It is open, and has been changed since.
-                None => self.screen = Screen::Capture,
+                None => self.screen = screen,
             }
         }
+    }
+
+    /// What the user is being told.
+    #[cfg(test)]
+    pub fn told(&self) -> Vec<String> {
+        self.told.iter().map(|t| t.text.clone()).collect()
     }
 
     fn complain(&mut self, text: String) {
@@ -445,7 +455,9 @@ impl App {
         let place = match self.docs.iter().position(Doc::is_live) {
             Some(i) => {
                 let (order, notes) = (self.docs[i].order, self.docs[i].notes.clone());
+                let attempts = std::mem::take(&mut self.docs[i].attempts);
                 self.docs[i] = Doc::new(loaded(notes), order);
+                self.docs[i].attempts = attempts;
                 i
             }
             None => {
@@ -461,6 +473,19 @@ impl App {
                 Screen::Capture
             }
             Go::Session => Screen::Session,
+            Go::Edit(press) => {
+                let doc = &mut self.docs[place];
+                match (press, doc.rec.bursts.last().map(|b| (b.start_us as f64, b.end_us as f64))) {
+                    (Some(press), _) => doc.go_to(press),
+                    // The signal that was heard last.
+                    (None, Some((a, z))) => {
+                        let total = doc.total();
+                        doc.view.set(a, z - a, total);
+                    }
+                    _ => {}
+                }
+                Screen::Edit
+            }
         };
     }
 
@@ -566,7 +591,11 @@ impl App {
                                 self.bring_remote();
                             }
                         } else if heard && self.docs.is_empty() && !self.screen.is_opened() && screen.is_opened() {
-                            self.look_closer(last.filter(|_| screen == Screen::Capture).map_or(Go::Session, Go::Capture));
+                            self.look_closer(match screen {
+                                Screen::Edit => Go::Edit(last),
+                                Screen::Capture => last.map_or(Go::Session, Go::Capture),
+                                _ => Go::Session,
+                            });
                         }
                         self.screen = screen;
                     }
@@ -784,13 +813,18 @@ impl eframe::App for App {
                 });
             });
         }
-        let (mut go, mut onward, mut from_remotes) = (None, None, None);
+        let (mut go, mut onward, mut from_edit, mut from_remotes) = (None, None, None, None);
         match self.docs.get_mut(self.active) {
             _ if screen == Screen::Remotes => from_remotes = remotes::show(ui, &mut self.library, &mut self.desk, p),
             Some(doc) => match screen {
-                Screen::Capture | Screen::Live | Screen::Waterfall | Screen::Remotes => capture::show(ui, doc, &self.library, p),
+                Screen::Capture | Screen::Live | Screen::Waterfall | Screen::Remotes => {
+                    if capture::show(ui, doc, &self.library, p) {
+                        self.screen = Screen::Edit;
+                    }
+                }
                 Screen::Analysis => go = analysis::show(ui, doc, p, &mut self.hidden),
                 Screen::Reverse => onward = reverse::show(ui, doc, p, flavour, &mut self.picture),
+                Screen::Edit => from_edit = edit::show(ui, doc, &mut self.radio, p, self.recordings.is_some()),
                 Screen::Session => {
                     if session::show(ui, doc, p, flavour) {
                         self.screen = Screen::Capture;
@@ -809,6 +843,7 @@ impl eframe::App for App {
         }
         match onward {
             Some(reverse::Go::Analysis) => self.screen = Screen::Analysis,
+            Some(reverse::Go::Edit) => self.screen = Screen::Edit,
             Some(reverse::Go::Waveform(us)) => {
                 if let Some(doc) = self.docs.get_mut(self.active) {
                     doc.show_place(us as f64);
@@ -818,8 +853,13 @@ impl eframe::App for App {
             Some(reverse::Go::Export(text)) => self.save_text("bits.csv", "The bits are in", &text),
             None => {}
         }
+        match from_edit {
+            Some(edit::Go::Reverse) => self.screen = Screen::Reverse,
+            Some(edit::Go::Save(text, name)) => self.save_text(name, "Saved to", &text),
+            None => {}
+        }
         match from_remotes {
-            Some(remotes::Go::Waveform { id, path, n }) => self.show_press(&id, &path, n),
+            Some(remotes::Go::Press { id, path, n, edit }) => self.show_press(&id, &path, n, if edit { Screen::Edit } else { Screen::Capture }),
             Some(remotes::Go::Report(i)) => self.save_remote(i),
             Some(remotes::Go::Import { folder }) => self.choose_files(ui.ctx(), For::Library { folder }),
             Some(remotes::Go::Forget(i)) => {

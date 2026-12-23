@@ -1,6 +1,7 @@
 //! An open recording and how it is being looked at.
 
 use crate::bench::{Bench, Topic};
+use crate::edit::Attempt;
 use crate::library::{remotes_in, Remote};
 use crate::notes::Notes;
 use crate::theme::Flavour;
@@ -102,8 +103,17 @@ impl<T: Send + 'static> Work<T> {
 
     /// The result, once it is there. Most are within a frame: a moment is waited for them.
     pub fn get(&mut self, ctx: &egui::Context) -> Option<&T> {
+        self.wait(ctx, Duration::from_millis(12))
+    }
+
+    /// The same without waiting, for what takes longer or is not missed for a moment.
+    pub fn look(&mut self, ctx: &egui::Context) -> Option<&T> {
+        self.wait(ctx, Duration::ZERO)
+    }
+
+    fn wait(&mut self, ctx: &egui::Context, most: Duration) -> Option<&T> {
         if let Work::Running(rx) = self {
-            match rx.recv_timeout(Duration::from_millis(12)) {
+            match rx.recv_timeout(most) {
                 Ok(v) => *self = Work::Done(v),
                 Err(RecvTimeoutError::Timeout) => ctx.request_repaint_after(Duration::from_millis(30)),
                 Err(RecvTimeoutError::Disconnected) => *self = Work::Failed,
@@ -118,6 +128,7 @@ impl<T: Send + 'static> Work<T> {
 pub struct Lanes {
     pub bits: bool,
     pub bytes: bool,
+    pub fields: bool,
     pub frame: bool,
 }
 
@@ -153,6 +164,8 @@ pub struct Doc {
     /// Reverse: the parts by kind, and each kind that has been put on the bench.
     kinds: Option<Work<Arc<Vec<Vec<usize>>>>>,
     benches: HashMap<Topic, Work<Option<Box<Bench>>>>,
+    /// Edit: what was changed, by when the press begins (µs).
+    pub attempts: HashMap<u64, Attempt>,
     /// Analysis: the selected range instead of a part, and the burst whose edges are shown.
     pub stretch: bool,
     pub burst: usize,
@@ -188,6 +201,7 @@ impl Doc {
             studies: HashMap::new(),
             kinds: None,
             benches: HashMap::new(),
+            attempts: HashMap::new(),
             stretch: false,
             burst: 0,
             notes: loaded.notes,
@@ -195,7 +209,7 @@ impl Doc {
             changed: loaded.changed.then(Instant::now),
             lines: HashMap::new(),
             view: View::all(total),
-            lanes: Lanes { bits: true, bytes: true, frame: true },
+            lanes: Lanes { bits: true, bytes: true, fields: true, frame: true },
             compare: false,
             head: 0.0,
             range: (0.0, total),
@@ -366,6 +380,20 @@ impl Doc {
             Subject::Part(i) => Topic::Kind(self.kinds(ctx)?.iter().position(|of| of.contains(&i))?),
             Subject::Stretch(from, to) => Topic::Stretch(from, to),
         })
+    }
+
+    /// The press of `topic` that is on screen, or nearest to it, by its place among the parts, and what it is made of.
+    pub fn press_of(&mut self, ctx: &egui::Context, topic: Topic) -> Option<(usize, Part)> {
+        match topic {
+            Topic::Stretch(from, to) => parts::stretch(&self.rec, from, to).map(|p| (0, p)),
+            Topic::Kind(k) => {
+                let (parts, of) = (self.parts(ctx)?, self.kinds(ctx)?.get(k)?.clone());
+                let mid = self.view.middle();
+                let away = |p: &Part| (p.start_us as f64 - mid).max(mid - p.end_us as f64).max(0.0);
+                let i = of.into_iter().min_by(|a, b| away(&parts[*a]).total_cmp(&away(&parts[*b])))?;
+                Some((i, parts[i].clone()))
+            }
+        }
     }
 
     /// Take a bench to work on it; [`Doc::put_back`] follows. None: it is still being set up; None within: there is

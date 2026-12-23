@@ -1,0 +1,904 @@
+//! The Edit screen: a recorded signal, its frame to be changed bit by bit or in hex, its checksums put right by
+//! themselves, and a radio to send it.
+
+use crate::bench::{Bench, Checked, Topic};
+use crate::capture;
+use crate::doc::{Doc, Work};
+use crate::frame::{self, hex, number, Draft};
+use crate::radio::{Message, Power, Radio, State};
+use crate::receiver::which;
+use crate::reverse::{colored, kinds};
+use crate::theme::{self, body, bold, card, choice, mono, mono_bold, toggle, wide, Palette};
+use crate::time::{length, View};
+use crate::wave;
+use eframe::egui::{self, Align2, Button, CentralPanel, ComboBox, DragValue, Margin, Panel, Pos2, Rect, RichText, ScrollArea, Sense, Slider, Stroke, TextEdit, Ui};
+use kat_core::analysis::check::{Check, Kind as Way};
+use kat_core::analysis::reverse::Bit;
+use kat_core::edit::{self, Change};
+use kat_core::parts::Part;
+use kat_core::radio::flipper_console::tx_sub_text;
+use kat_core::radio::iq_file::parse_frequency_arg;
+use kat_core::radio::preset::TxModulation;
+use kat_core::radio::LevelDuration;
+use kat_core::recording::{Kind, Recording};
+
+/// The height of the cards under the frame, and of the signal's.
+const CARDS: f32 = 236.0;
+/// With the form for a checksum in one of them.
+const FORM: f32 = 284.0;
+const SIGNAL: f32 = 176.0;
+/// Below this width the cards stand one under the other.
+const NARROW: f32 = 760.0;
+/// A press is sent this many times at most, with a pause of at most so long (ms).
+const TIMES: u32 = 50;
+const PAUSE: u32 = 5_000;
+
+/// What a button of the screen leads to.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Go {
+    Reverse,
+    /// The signal, as the text of a `.sub` file, and what to call it.
+    Save(String, &'static str),
+}
+
+/// Pulses and where each of them begins (µs).
+#[derive(Default)]
+struct Wave {
+    pulses: Vec<LevelDuration>,
+    starts: Vec<u64>,
+}
+
+impl Wave {
+    fn new(pulses: Vec<LevelDuration>) -> Self {
+        let mut starts = vec![0];
+        let mut at = 0;
+        for p in &pulses {
+            at += u64::from(p.duration_us);
+            starts.push(at);
+        }
+        Self { pulses, starts }
+    }
+
+    fn long(&self) -> f64 {
+        self.starts.last().copied().unwrap_or(0) as f64
+    }
+}
+
+/// What KAT's decoders read in what is to be sent.
+#[derive(Clone)]
+struct Heard {
+    words: String,
+    good: bool,
+}
+
+/// The version of the bits, that of the bench, and whether it is sent as recorded.
+type Version = (u64, u64, bool);
+
+/// The pulses for the bits as they are now.
+struct Made {
+    of: Version,
+    now: Wave,
+    /// The bits of its first frame, each with where it is (µs), and whether it was changed.
+    bits: Vec<(f64, f64, Bit, bool)>,
+}
+
+/// What was made, and how it is keyed: that is what the decoders are asked about.
+type Question = (Version, u32, bool);
+
+/// A checksum as it is set by hand.
+struct Form {
+    way: usize,
+    bits: usize,
+    at: usize,
+    from: usize,
+    to: usize,
+    /// It is not over these.
+    gap: Option<(usize, usize)>,
+    poly: String,
+    init: String,
+    xor: String,
+    word: usize,
+    back: [bool; 2],
+}
+
+/// A press that is changed, and how it is to be sent.
+pub struct Attempt {
+    pub draft: Draft,
+    /// It is sent as it was recorded, whatever was changed.
+    pub plain: bool,
+    recorded: Wave,
+    made: Option<Made>,
+    /// What the decoders are reading, and what they read last.
+    asked: Option<(Question, Work<Heard>)>,
+    heard: Option<(Question, Heard)>,
+    /// The part of the signal on screen. None: one frame.
+    pub view: Option<View>,
+    /// The frequency as it is typed (MHz).
+    pub frequency: String,
+    pub fm: bool,
+    pub deviation_khz: f64,
+    pub times: u32,
+    pub pause_ms: u32,
+    /// The checksums the bits have been put right by.
+    checked: Vec<Check>,
+    /// The value of the picked bits as it is typed, and which bits of which version it is of.
+    typed: (String, (usize, usize), u64),
+    form: Option<Form>,
+}
+
+impl Attempt {
+    fn new(rec: &Recording, part: &Part, bench: Option<&Bench>, press: usize) -> Self {
+        let row = bench.and_then(|b| b.columns.presses.iter().find(|(p, _)| *p == press).map(|(_, row)| *row));
+        let bits = row.zip(bench).map_or(Vec::new(), |(row, b)| b.table.rows[row].bits.clone());
+        let (hz, modulation) = edit::keying(rec, part);
+        let recorded = Wave::new(edit::recorded(rec, part));
+        let mut draft = Draft::new(row.unwrap_or(0), bits);
+        // Something to type into: the first field that changes.
+        if let Some(f) = bench.and_then(|b| b.picked).filter(|f| f.1 < draft.bits.len()) {
+            draft.picked = f;
+        }
+        Self {
+            plain: draft.bits.is_empty(),
+            draft,
+            recorded,
+            made: None,
+            asked: None,
+            heard: None,
+            view: None,
+            frequency: format!("{:.3}", f64::from(hz) / 1e6),
+            fm: modulation.is_fsk(),
+            deviation_khz: if let TxModulation::Fsk { deviation_hz } = modulation { (deviation_hz / 100.0).round() / 10.0 } else { 20.0 },
+            times: 1,
+            pause_ms: 500,
+            checked: Vec::new(),
+            typed: Default::default(),
+            form: None,
+        }
+    }
+
+    /// Whether the bits it was made from are still what the press is read as: the clock can have been changed since, or the
+    /// pause.
+    fn is_of(&mut self, bench: Option<&Bench>, press: usize) -> bool {
+        let row = bench.and_then(|b| Some((b, b.columns.presses.iter().find(|(p, _)| *p == press)?.1)));
+        let Some((b, row)) = row else { return self.draft.was.is_empty() };
+        // The rows are others when more presses have come.
+        self.draft.row = row;
+        b.table.rows.get(row).is_some_and(|r| r.bits == self.draft.was)
+    }
+
+    pub fn modulation(&self) -> TxModulation {
+        if self.fm { TxModulation::Fsk { deviation_hz: self.deviation_khz * 1e3 } } else { TxModulation::Ook }
+    }
+
+    /// The pulses for the bits as they are now, and what the decoders make of them.
+    fn make(&mut self, ctx: &egui::Context, rec: &Recording, bench: Option<&Bench>) {
+        // A checksum that is found, or set, after something was changed.
+        let checks: Vec<Check> = bench.map_or(Vec::new(), |b| b.checks.iter().map(|c| c.check).collect());
+        if checks != self.checked {
+            if self.draft.keep && self.draft.is_changed() {
+                self.draft.put_right(&checks);
+            }
+            self.checked = checks;
+        }
+        let of = (self.draft.version, bench.map_or(0, |b| b.version), self.plain);
+        if self.made.as_ref().is_none_or(|m| m.of != of) {
+            let pulses = match bench.filter(|_| !self.plain && !self.draft.bits.is_empty()) {
+                Some(b) => {
+                    // Every copy gets the checksums it needs.
+                    let checks: &[Check] = if self.draft.keep { &self.checked } else { &[] };
+                    edit::press(&b.read_as(rec), &Change { row: self.draft.row, bits: &self.draft.bits, checks })
+                }
+                None => copy(&self.recorded.pulses),
+            };
+            let now = Wave::new(pulses);
+            let shown = if self.plain { &self.draft.was } else { &self.draft.bits };
+            let at = bench.map_or(Vec::new(), |b| edit::places(&now.pulses, b.pause_us, &b.rules, shown));
+            let bits = at.into_iter().zip(shown).enumerate().map(|(i, ((a, z), bit))| (a, z, *bit, self.draft.was.get(i) != Some(bit))).collect();
+            self.made = Some(Made { of, now, bits });
+        }
+        // One question at a time, however fast the bits change.
+        if let Some((question, work)) = &mut self.asked {
+            if let Some(h) = work.look(ctx).cloned() {
+                self.heard = Some((*question, h));
+                self.asked = None;
+            }
+        }
+        let Some(made) = &self.made else { return };
+        let (hz, modulation) = (self.hz().unwrap_or(rec.frequency), self.modulation());
+        let question = (of, hz, modulation.is_fsk());
+        if self.asked.is_none() && self.heard.as_ref().is_none_or(|h| h.0 != question) {
+            let (pulses, protocol) = (copy(&made.now.pulses), bench.and_then(|b| b.protocol.clone()));
+            self.asked = Some((question, Work::start(move || hear(&pulses, hz, modulation, protocol))));
+        }
+    }
+
+    pub fn hz(&self) -> Option<u32> {
+        parse_frequency_arg(&self.frequency)
+    }
+
+    /// What is to be sent, as often as it is to be.
+    pub fn message(&self, what: &str) -> Option<Message> {
+        let one = &self.made.as_ref()?.now.pulses;
+        let mut pulses: Vec<LevelDuration> = Vec::with_capacity(one.len() * self.times as usize + self.times as usize);
+        for i in 0..self.times.max(1) {
+            if i > 0 {
+                pulses.push(LevelDuration::new(false, self.pause_ms.max(1) * 1_000));
+            }
+            pulses.extend(copy(one));
+        }
+        let changes = self.draft.changes();
+        let what = match (self.plain || changes == 0, changes) {
+            (true, _) => what.to_string(),
+            (_, 1) => format!("{what}, 1 bit changed"),
+            (_, n) => format!("{what}, {n} bits changed"),
+        };
+        Some(Message { pulses, frequency: self.hz()?, modulation: self.modulation(), what })
+    }
+}
+
+fn copy(pulses: &[LevelDuration]) -> Vec<LevelDuration> {
+    pulses.iter().map(|p| LevelDuration::new(p.level, p.duration_us)).collect()
+}
+
+/// Read what is to be sent with KAT's decoders. `protocol`: what they read in the recording.
+fn hear(pulses: &[LevelDuration], hz: u32, modulation: TxModulation, protocol: Option<String>) -> Heard {
+    use kat_core::capture::RfModulation;
+    let rf = if modulation.is_fsk() { RfModulation::FM } else { RfModulation::AM };
+    let mut all = vec![LevelDuration::new(false, 900_000)];
+    all.extend(copy(pulses));
+    all.push(LevelDuration::new(false, 900_000));
+    let rec = Recording::of_pulses("Edit", &all, hz, Some(rf));
+    // The one the recording is of, if it is among them.
+    let own = (0..rec.presses.len()).filter_map(|i| rec.press_frame(i));
+    let frame = own.clone().find(|f| protocol.as_ref() == Some(&f.protocol)).or_else(|| own.clone().next());
+    let Some(f) = frame else {
+        let words = if protocol.is_some() { "KAT's decoder does not read this any more." } else { "None of KAT's decoders reads it." };
+        return Heard { words: words.into(), good: protocol.is_none() };
+    };
+    let mut words = format!("KAT reads {}, {}", f.protocol, f.button_label());
+    if let Some(r) = f.remote() {
+        words += &format!(", remote {r}");
+    }
+    if let Some(c) = f.counter() {
+        words += &format!(", counter {c}");
+    }
+    words += match f.check {
+        Some(true) => ". Its check holds.",
+        Some(false) => ". Its check fails.",
+        None => ".",
+    };
+    Heard { words, good: f.check != Some(false) }
+}
+
+pub fn show(ui: &mut Ui, doc: &mut Doc, radio: &mut Radio, p: &Palette, may_save: bool) -> Option<Go> {
+    let mut go = None;
+    let topic = if doc.rec.kind == Kind::Key { None } else { doc.topic(ui.ctx()) };
+    let taken = topic.and_then(|t| doc.take_bench(ui.ctx(), t));
+    let waits = topic.is_none() || taken.is_none();
+    let mut bench = taken.flatten().filter(|b| !b.slices.is_empty());
+    if let Some(b) = &mut bench {
+        b.look_for_checks(ui.ctx());
+    }
+    // The press that is on screen, of this remote.
+    let press = topic.filter(|_| !waits).and_then(|t| doc.press_of(ui.ctx(), t));
+    let mut attempt = press.as_ref().map(|(i, part)| {
+        let kept = doc.attempts.remove(&part.start_us).and_then(|mut a| a.is_of(bench.as_deref(), *i).then_some(a));
+        kept.unwrap_or_else(|| Attempt::new(&doc.rec, part, bench.as_deref(), *i))
+    });
+    if let Some(a) = &mut attempt {
+        a.make(ui.ctx(), &doc.rec, bench.as_deref());
+    }
+    let mut touched = false;
+    let panel = egui::Frame::new().fill(p.mantle).inner_margin(Margin::same(16));
+    Panel::right("edit-side").exact_size(292.0).resizable(false).frame(panel).show(ui, |ui| {
+        if let (Some(a), Some((i, _))) = (&mut attempt, &press) {
+            let what = bench.as_ref().map_or_else(|| "A signal".to_string(), |b| b.name(*i).to_string());
+            ScrollArea::vertical().id_salt("send").auto_shrink([false, false]).show(ui, |ui| {
+                if let Some(text) = send(ui, a, radio, &what, p, may_save) {
+                    go = Some(Go::Save(text, if a.plain || !a.draft.is_changed() { "signal.sub" } else { "changed.sub" }));
+                }
+            });
+        }
+    });
+    CentralPanel::default().frame(egui::Frame::new().fill(p.base)).show(ui, |ui| {
+        if doc.rec.kind == Kind::Key {
+            capture::saved_key(ui, doc, p);
+            return;
+        }
+        egui::Frame::new().inner_margin(Margin { left: 16, right: 16, top: 12, bottom: 16 }).show(ui, |ui| {
+            ui.spacing_mut().item_spacing = egui::vec2(10.0, 12.0);
+            kinds(ui, doc, p, topic, "Change and send");
+            let (Some(a), Some((i, _))) = (&mut attempt, &press) else {
+                let words = if waits { "Reading the bursts" } else { "There are no pulses in this stretch." };
+                ui.painter().text(ui.available_rect_before_wrap().center(), Align2::CENTER_CENTER, words, body(16.0), p.subtext);
+                return;
+            };
+            tools(ui, doc, bench.as_deref(), a, topic, *i, p);
+            ScrollArea::vertical().id_salt("edit").auto_shrink([false, false]).show(ui, |ui| {
+                match &mut bench {
+                    Some(b) if !a.draft.bits.is_empty() => {
+                        the_frame(ui, b, a, p);
+                        let half = (ui.available_width() - 14.0) / 2.0;
+                        let high = if a.form.is_some() { FORM } else { CARDS };
+                        if ui.available_width() >= NARROW {
+                            ui.horizontal_top(|ui| {
+                                ui.spacing_mut().item_spacing.x = 14.0;
+                                ui.allocate_ui(egui::vec2(half, high), |ui| card(ui, p, high, |ui| fields(ui, b, a, p)));
+                                ui.allocate_ui(egui::vec2(half, high), |ui| card(ui, p, high, |ui| touched |= checksums(ui, b, a, p)));
+                            });
+                        } else {
+                            card(ui, p, CARDS, |ui| fields(ui, b, a, p));
+                            card(ui, p, high, |ui| touched |= checksums(ui, b, a, p));
+                        }
+                    }
+                    _ => {
+                        card(ui, p, 96.0, |ui| {
+                            ui.label(RichText::new("No bits are read in this signal yet.").font(bold(16.0)));
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new("It can be sent as it was recorded. To change its bits, find them first.").color(p.subtext));
+                                if ui.button("Open in Reverse").clicked() {
+                                    go = Some(Go::Reverse);
+                                }
+                            });
+                        });
+                    }
+                }
+                let room = ui.available_height().max(SIGNAL);
+                card(ui, p, room, |ui| signal(ui, a, p));
+            });
+        });
+    });
+    if let (Some((_, part)), Some(a)) = (&press, attempt) {
+        doc.attempts.insert(part.start_us, a);
+    }
+    if let (Some(t), Some(b)) = (topic, bench) {
+        doc.put_back(t, b, touched);
+    }
+    go
+}
+
+/// Which press it is, and the way back.
+fn tools(ui: &mut Ui, doc: &mut Doc, bench: Option<&Bench>, a: &mut Attempt, topic: Option<Topic>, press: usize, p: &Palette) {
+    ui.horizontal(|ui| {
+        ui.set_min_height(30.0);
+        if let Some(b) = bench.filter(|_| matches!(topic, Some(Topic::Kind(_)))) {
+            let name = |k: usize, part: usize| format!("{}. {}", k + 1, b.name(part));
+            let own = b.columns.presses.iter().position(|(part, _)| *part == press);
+            let mut look = None;
+            ComboBox::from_id_salt("press").width(190.0).selected_text(own.map_or("Press".into(), |k| name(k, press))).show_ui(ui, |ui| {
+                for (k, (part, _)) in b.columns.presses.iter().enumerate() {
+                    if ui.selectable_label(Some(k) == own, name(k, *part)).clicked() {
+                        look = b.part(*part).cloned();
+                    }
+                }
+            });
+            if let Some(part) = look {
+                doc.look_at(&part);
+            }
+        }
+        if ui.add_enabled(a.draft.can_undo(), Button::new("Undo")).on_hover_text("Ctrl+Z").clicked() {
+            a.draft.undo();
+        }
+        if ui.add_enabled(a.draft.can_redo(), Button::new("Redo")).on_hover_text("Ctrl+Y").clicked() {
+            a.draft.redo();
+        }
+        if ui.add_enabled(a.draft.is_changed(), Button::new("Start over")).on_hover_text("Take back every change").clicked() {
+            a.draft.start_over();
+        }
+        let words = match a.draft.changes() {
+            0 => String::new(),
+            1 => "1 bit changed".to_string(),
+            n => format!("{n} bits changed"),
+        };
+        ui.label(RichText::new(words).color(p.peach));
+    });
+}
+
+fn the_frame(ui: &mut Ui, b: &Bench, a: &mut Attempt, p: &Palette) {
+    let checks: Vec<Check> = b.checks.iter().map(|c| c.check).collect();
+    egui::Frame::new().fill(p.mantle).corner_radius(12.0).inner_margin(Margin::same(16)).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.spacing_mut().item_spacing.y = 10.0;
+        ui.horizontal(|ui| {
+            let n = a.draft.bits.len();
+            ui.label(RichText::new(format!("The frame, {n} bits")).font(bold(16.0)));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                if ui.button("+").on_hover_text("One bit more at the end").clicked() {
+                    a.draft.resize(n + 1, &checks);
+                }
+                if ui.add_enabled(n > 1, Button::new("-")).on_hover_text("One bit less at the end").clicked() {
+                    a.draft.resize(n - 1, &checks);
+                }
+                ui.label(RichText::new("Click a bit to turn it over, or a digit and type").color(p.subtext));
+            });
+        });
+        frame::show(ui, &mut a.draft, &colored(b, p), &checks, p);
+        picked(ui, b, a, &checks, p);
+    });
+}
+
+/// The picked bits as a number that can be typed and counted.
+fn picked(ui: &mut Ui, b: &Bench, a: &mut Attempt, checks: &[Check], p: &Palette) {
+    let (first, last) = a.draft.picked;
+    let value = a.draft.value(first, last);
+    let of = ((first, last), a.draft.version);
+    if (a.typed.1, a.typed.2) != of {
+        a.typed = (value.as_ref().map_or(String::new(), |v| hex(v)), of.0, of.1);
+    }
+    ui.horizontal(|ui| {
+        ui.set_min_height(32.0);
+        let title = if first == last { format!("Bit {}", first + 1) } else { format!("Bits {} to {}", first + 1, last + 1) };
+        let label = ui.label(RichText::new(title).font(bold(14.0)));
+        let wide = (10.0 * (last - first + 1).div_ceil(4) as f32 + 28.0).clamp(70.0, 300.0);
+        let good = number(&a.typed.0, last - first + 1);
+        let color = if good.is_some() || value.is_none() { p.text } else { p.red };
+        let edit = TextEdit::singleline(&mut a.typed.0).font(mono(14.0)).text_color(color).desired_width(wide).margin(Margin::symmetric(10, 6));
+        let response = ui.add_enabled(value.is_some(), edit).labelled_by(label.id).on_hover_text("In hex, or as bits behind 0b");
+        if response.changed() {
+            if let Some(v) = good {
+                let typed = std::mem::take(&mut a.typed.0);
+                a.draft.put(first, &v, checks);
+                a.typed = (typed, (first, last), a.draft.version);
+            }
+        }
+        for (name, up, hint) in [("-", false, "One less"), ("+", true, "One more")] {
+            if ui.add_enabled(value.is_some(), Button::new(name)).on_hover_text(hint).accessible_name(hint).clicked() {
+                a.draft.count(first, last, up, checks);
+            }
+        }
+        let was: Option<Vec<bool>> = a.draft.was.get(first..=last).and_then(|w| w.iter().copied().collect());
+        if let Some(was) = was.filter(|w| Some(w) != value.as_ref()) {
+            ui.label(RichText::new(format!("was {}", hex(&was))).font(mono(13.0)).color(p.peach));
+        }
+        if let Some(does) = b.does((first, last)) {
+            ui.add(egui::Label::new(RichText::new(does).color(p.subtext)).truncate());
+        }
+    });
+}
+
+/// Every field with its value.
+fn fields(ui: &mut Ui, b: &Bench, a: &mut Attempt, p: &Palette) {
+    ui.label(RichText::new("Fields").font(bold(16.0)));
+    let shown: Vec<_> = colored(b, p).into_iter().filter(|(f, _)| f.last < a.draft.bits.len()).collect();
+    if shown.is_empty() {
+        ui.add(egui::Label::new(RichText::new("With more than one press KAT-GUI can tell which bits count, and which follow the button. Name fields in Reverse.").color(p.subtext)).wrap());
+        return;
+    }
+    let mut pick = None;
+    ScrollArea::vertical().id_salt("fields").auto_shrink([false, false]).show(ui, |ui| {
+        ui.spacing_mut().item_spacing.y = 2.0;
+        for (f, color) in &shown {
+            let (rect, response) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 28.0), Sense::click());
+            let value = |bits: &[Bit]| bits.get(f.first..=f.last).and_then(|v| v.iter().copied().collect::<Option<Vec<bool>>>()).map_or("?".to_string(), |v| hex(&v));
+            let (now, was) = (value(&a.draft.bits), value(&a.draft.was));
+            response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Row, true, a.draft.picked == (f.first, f.last), format!("{}, {now}", f.name)));
+            let painter = ui.painter_at(rect);
+            if a.draft.picked == (f.first, f.last) || response.hovered() {
+                painter.rect_filled(rect, 7.0, if response.hovered() { theme::mix(p.surface0, p.mantle, 0.5) } else { p.surface0 });
+            }
+            painter.circle_filled(rect.left_center() + egui::vec2(12.0, 0.0), 4.0, color.unwrap_or(p.surface2));
+            let middle = rect.center().y;
+            let column = |share: f32| Pos2::new(rect.left() + 24.0 + share * (rect.width() - 34.0), middle);
+            painter.with_clip_rect(rect.with_max_x(column(0.34).x - 6.0)).text(column(0.0), Align2::LEFT_CENTER, &f.name, body(14.0), p.text);
+            painter.text(column(0.34), Align2::LEFT_CENTER, if f.first == f.last { format!("{}", f.first + 1) } else { format!("{} to {}", f.first + 1, f.last + 1) }, body(13.0), p.subtext);
+            // Long values end where the row does.
+            let short = |v: &str| if v.chars().count() > 20 { v.chars().take(19).chain(['…']).collect() } else { v.to_string() };
+            painter.text(column(0.56), Align2::LEFT_CENTER, short(&now), if now == was { mono(13.0) } else { mono_bold(13.0) }, if now == was { p.text } else { p.peach });
+            if response.clicked() {
+                pick = Some((f.first, f.last));
+            }
+        }
+    });
+    if let Some(f) = pick {
+        a.draft.picked = f;
+        a.draft.in_hex = false;
+    }
+}
+
+/// The checksums of the frame. Whether they were set by hand.
+fn checksums(ui: &mut Ui, b: &mut Bench, a: &mut Attempt, p: &Palette) -> bool {
+    let mut touched = false;
+    let known: Vec<Check> = b.checks.iter().map(|c| c.check).collect();
+    ui.horizontal(|ui| {
+        ui.label(RichText::new("Checksum").font(bold(16.0)));
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if a.form.is_some() {
+                if ui.button("Back").clicked() {
+                    a.form = None;
+                }
+                return;
+            }
+            if ui.button("Set by hand").clicked() {
+                a.form = Some(Form::of(b.checks.first().or(b.perhaps.first()).map(|c| c.check), a.draft.bits.len()));
+            }
+            if b.by_hand && ui.button("Find it").on_hover_text("Forget what was set by hand").clicked() {
+                b.found_checks();
+                touched = true;
+            }
+            if !known.is_empty() && toggle(ui, p, "Keep it right", p.green, a.draft.keep) {
+                if a.draft.keep { a.draft.keep = false } else { a.draft.put_right(&known) }
+            }
+        });
+    });
+    if let Some(form) = &mut a.form {
+        if let Some(check) = by_hand(ui, form, b, a.draft.bits.len(), p) {
+            b.set_checks(vec![check]);
+            a.form = None;
+            let checks = [check];
+            if a.draft.keep {
+                a.draft.put_right(&checks);
+            }
+            touched = true;
+        }
+        return touched;
+    }
+    let mut take = None;
+    ScrollArea::vertical().id_salt("checks").auto_shrink([false, false]).show(ui, |ui| {
+        ui.spacing_mut().item_spacing.y = 5.0;
+        for c in &b.checks {
+            one(ui, c, p);
+            let Some(frame) = c.check.readable(&a.draft.bits) else {
+                ui.label(RichText::new("Some of the bits it is over are not known.").color(p.subtext));
+                continue;
+            };
+            let (is, should) = (c.check.stands(&frame).unwrap_or(0), c.check.of(&frame).unwrap_or(0));
+            let digits = c.check.bits.div_ceil(4);
+            ui.horizontal(|ui| {
+                if is == should {
+                    theme::tag(ui, p, &format!("{is:0digits$X} is right"), p.green);
+                } else {
+                    theme::tag(ui, p, &format!("{is:0digits$X} should be {should:0digits$X}"), p.red);
+                }
+            });
+        }
+        if b.checks.is_empty() {
+            let presses = b.frames().len();
+            let words = if b.is_searching() {
+                "Looking for one".to_string()
+            } else if b.by_hand {
+                "None was set.".to_string()
+            } else if presses < 4 {
+                format!("It takes four different presses or more to find a checksum. {}", match presses { 0 | 1 => "There is only one here.".to_string(), n => format!("There are {n} here.") })
+            } else {
+                format!("None was found in the {presses} presses. The changing part may be encrypted, or the checksum of a kind KAT-GUI does not know.")
+            };
+            ui.add(egui::Label::new(RichText::new(words).color(p.subtext)).wrap());
+        }
+        for c in &b.perhaps {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Perhaps").color(p.subtext));
+                if ui.button("Use it").clicked() {
+                    take = Some(c.check);
+                }
+            });
+            one(ui, c, p);
+        }
+    });
+    if let Some(check) = take {
+        let mut checks = known;
+        checks.push(check);
+        b.set_checks(checks);
+        touched = true;
+    }
+    touched
+}
+
+/// A checksum in words.
+fn one(ui: &mut Ui, c: &Checked, p: &Palette) {
+    let k = &c.check;
+    let place = |a: usize, z: usize| if a + 1 == z { format!("bit {z}") } else { format!("bits {} to {z}", a + 1) };
+    let over = k.without.map_or_else(|| place(k.from, k.to), |(a, z)| format!("{} without {} to {z}", place(k.from, k.to), a + 1));
+    ui.label(RichText::new(k.name()).font(bold(14.0)));
+    let mut words = format!("In {}, over {over}. It holds in {}.", place(k.at, k.at + k.bits), c.often());
+    let details = k.details();
+    if !details.is_empty() {
+        words = format!("{}{}. {words}", details[..1].to_uppercase(), &details[1..]);
+    }
+    ui.add(egui::Label::new(RichText::new(words).color(p.subtext)).wrap());
+}
+
+impl Form {
+    fn of(check: Option<Check>, bits: usize) -> Self {
+        let c = check.unwrap_or(Check { at: bits.saturating_sub(8), bits: bits.clamp(1, 8), from: 0, to: bits.saturating_sub(8).max(1), without: None, kind: Way::Crc { poly: 0x07, init: 0, xor_out: 0 }, reflect_in: false, reflect_out: false });
+        let (way, poly, init, xor, word) = match c.kind {
+            Way::Crc { poly: 1, init, xor_out } => (1, 1, init, xor_out, 8),
+            Way::Crc { poly, init, xor_out } => (0, poly, init, xor_out, 8),
+            Way::Sum { word, add, minus } => (if minus { 3 } else { 2 }, 0x07, add, 0, usize::from(word)),
+        };
+        Self { way, bits: c.bits, at: c.at + 1, from: c.from + 1, to: c.to, gap: c.without.map(|(a, z)| (a + 1, z)), poly: format!("{poly:X}"), init: format!("{init:X}"), xor: format!("{xor:X}"), word, back: [c.reflect_in, c.reflect_out] }
+    }
+
+    fn check(&self, long: usize) -> Option<Check> {
+        let hex = |t: &str| u32::from_str_radix(t.trim().trim_start_matches("0x"), 16).ok();
+        let kind = match self.way {
+            0 => Way::Crc { poly: hex(&self.poly)?, init: hex(&self.init)?, xor_out: hex(&self.xor)? },
+            1 => Way::Crc { poly: 1, init: hex(&self.init)?, xor_out: 0 },
+            way => Way::Sum { word: self.word as u8, add: hex(&self.init)?, minus: way == 3 },
+        };
+        let without = self.gap.map(|(a, z)| (a.saturating_sub(1), z)).filter(|(a, z)| a < z);
+        let c = Check { at: self.at.checked_sub(1)?, bits: self.bits, from: self.from.checked_sub(1)?, to: self.to, without, kind, reflect_in: self.back[0], reflect_out: self.back[1] };
+        ((1..=32).contains(&c.bits) && c.at + c.bits <= long && c.from < c.to && c.to <= long).then_some(c)
+    }
+}
+
+/// Set a checksum by hand, and see at once in how many presses it holds.
+fn by_hand(ui: &mut Ui, f: &mut Form, b: &Bench, long: usize, p: &Palette) -> Option<Check> {
+    let mut done = None;
+    let field = |ui: &mut Ui, name: &str, text: &mut String| {
+        let label = ui.label(RichText::new(name).color(p.subtext));
+        ui.add(TextEdit::singleline(text).font(mono(13.0)).desired_width(64.0).margin(Margin::symmetric(8, 4)).align(egui::Align2::LEFT_CENTER)).labelled_by(label.id);
+    };
+    ui.spacing_mut().item_spacing.y = 6.0;
+    ui.horizontal(|ui| {
+        if let Some(i) = choice(ui, p, &["CRC", "XOR", "Sum", "Minus sum"].map(String::from), f.way) {
+            f.way = i;
+        }
+    });
+    ui.horizontal(|ui| {
+        ui.label(RichText::new("It has").color(p.subtext));
+        ui.add(DragValue::new(&mut f.bits).range(1..=32)).on_hover_text("Bits");
+        ui.label(RichText::new("bits, from bit").color(p.subtext));
+        ui.add(DragValue::new(&mut f.at).range(1..=long));
+        ui.label(RichText::new("on").color(p.subtext));
+    });
+    ui.horizontal(|ui| {
+        ui.label(RichText::new("It is over bits").color(p.subtext));
+        ui.add(DragValue::new(&mut f.from).range(1..=long));
+        ui.label(RichText::new("to").color(p.subtext));
+        ui.add(DragValue::new(&mut f.to).range(1..=long));
+        let mut some = f.gap.is_some();
+        ui.checkbox(&mut some, "without");
+        if some != f.gap.is_some() {
+            f.gap = some.then_some((f.from + 8, f.from + 15));
+        }
+        if let Some((a, z)) = &mut f.gap {
+            ui.add(DragValue::new(a).range(1..=long));
+            ui.label(RichText::new("to").color(p.subtext));
+            ui.add(DragValue::new(z).range(1..=long));
+        }
+    });
+    ui.horizontal(|ui| match f.way {
+        0 => {
+            field(ui, "Polynomial", &mut f.poly);
+            field(ui, "Init", &mut f.init);
+            field(ui, "XOR", &mut f.xor);
+        }
+        1 => field(ui, "XORed with", &mut f.init),
+        _ => {
+            field(ui, "Plus", &mut f.init);
+            ui.label(RichText::new("in words of").color(p.subtext));
+            if let Some(i) = choice(ui, p, &["4".to_string(), "8".to_string()], usize::from(f.word == 8)) {
+                f.word = [4, 8][i];
+            }
+        }
+    });
+    ui.horizontal(|ui| {
+        ui.checkbox(&mut f.back[0], "Data bytes last bit first");
+        ui.checkbox(&mut f.back[1], "Checksum too");
+    });
+    let check = f.check(long);
+    ui.horizontal(|ui| {
+        let counted = check.map(|c| b.count(c));
+        let (color, words) = match &counted {
+            None => (p.red, "That does not fit the frame.".to_string()),
+            Some(c) if c.of > 0 && c.holds == c.of => (p.green, format!("It holds in {}.", c.often())),
+            Some(c) => (p.yellow, format!("It holds in {}.", c.often())),
+        };
+        if ui.add_enabled(check.is_some(), Button::new("Use it")).clicked() {
+            done = check;
+        }
+        ui.painter().circle_filled(ui.cursor().left_center() + egui::vec2(8.0, 0.0), 4.5, color);
+        ui.add_space(20.0);
+        ui.label(words);
+    });
+    done
+}
+
+/// What is sent: the pulses as they were, as they are now, and the bits in them.
+fn signal(ui: &mut Ui, a: &mut Attempt, p: &Palette) {
+    let Some(made) = &a.made else { return };
+    // A little room behind the end: the last bit is drawn whole.
+    let total = made.now.long().max(a.recorded.long()).max(1.0) + made.bits.first().zip(made.bits.last()).map_or(0.0, |(f, l)| (l.1 - f.0) * 0.06);
+    let mut view = a.view.unwrap_or_else(|| {
+        // One frame with a little around it, where it is known.
+        match (made.bits.first(), made.bits.last()) {
+            (Some(f), Some(l)) => {
+                let mut v = View::all(total);
+                v.set(f.0 - (l.1 - f.0) * 0.06, (l.1 - f.0) * 1.12, total);
+                v
+            }
+            _ => View::all(total),
+        }
+    });
+    ui.horizontal(|ui| {
+        ui.label(RichText::new("The signal").font(bold(16.0)));
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if ui.button("Everything").clicked() {
+                view = View::all(total);
+                a.view = Some(view);
+            }
+            if ui.button("One frame").clicked() {
+                a.view = None;
+            }
+            ui.label(RichText::new(format!("{} shown of {}", length(view.width), length(made.now.long()))).color(p.subtext));
+        });
+    });
+    let (rect, response) = ui.allocate_exact_size(ui.available_size().max(egui::vec2(100.0, 90.0)), Sense::click_and_drag());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, "The signal"));
+    let names = 86.0;
+    let area = Rect::from_min_max(Pos2::new(rect.left() + names, rect.top()), rect.max);
+    if let Some(at) = response.hover_pos().filter(|at| area.contains(*at)) {
+        let (scroll, zoom) = ui.input(|i| (i.smooth_scroll_delta(), i.zoom_delta()));
+        let factor = f64::from(1.0 / zoom) * f64::from(-scroll.y * 0.004).exp();
+        if (factor - 1.0).abs() > 1e-4 {
+            view.zoom(factor, f64::from((at.x - area.left()) / area.width()), total);
+            a.view = Some(view);
+        }
+    }
+    if response.dragged() {
+        let by = -f64::from(response.drag_delta().x / area.width()) * view.width;
+        view.set(view.start + by, view.width, total);
+        a.view = Some(view);
+    }
+    if a.view.is_some() {
+        a.view = Some(view);
+    }
+    let painter = ui.painter_at(rect);
+    let third = rect.height() / 3.0;
+    let lane = |k: usize| Rect::from_min_size(Pos2::new(rect.left(), rect.top() + k as f32 * third), egui::vec2(rect.width(), third));
+    let changed = !a.plain && a.draft.is_changed();
+    for (k, name) in ["Recorded", "To send", "Bits"].into_iter().enumerate() {
+        painter.text(lane(k).left_center(), Align2::LEFT_CENTER, name, body(13.0), p.subtext);
+    }
+    let body_of = |k: usize| Rect::from_x_y_ranges(area.x_range(), lane(k).y_range());
+    let draw = painter.with_clip_rect(area.intersect(ui.clip_rect()));
+    wave::draw_pulses(&draw, &a.recorded.pulses, &a.recorded.starts, &view, body_of(0).shrink2(egui::vec2(0.0, 9.0)), p.surface2, 1.4);
+    wave::draw_pulses(&draw, &made.now.pulses, &made.now.starts, &view, body_of(1).shrink2(egui::vec2(0.0, 9.0)), if changed { p.peach } else { p.mauve }, 1.6);
+    let lane = body_of(2).shrink2(egui::vec2(0.0, 7.0));
+    let wide = |b: &(f64, f64, Bit, bool)| view.x(b.1, area) - view.x(b.0, area);
+    for b in &made.bits {
+        let r = Rect::from_x_y_ranges(view.x(b.0, area)..=view.x(b.1, area), lane.y_range());
+        if r.right() < area.left() || r.left() > area.right() {
+            continue;
+        }
+        let fill = match (b.2, b.3) {
+            (_, true) => theme::mix(p.peach, p.mantle, if b.2 == Some(true) { 0.62 } else { 0.3 }),
+            (Some(true), _) => theme::mix(p.blue, p.mantle, 0.42),
+            _ => p.base,
+        };
+        draw.rect_filled(r.shrink2(egui::vec2(0.4, 0.0)), 1.0, fill);
+        if wide(b) >= 9.0 {
+            draw.text(r.center(), Align2::CENTER_CENTER, b.2.map_or("·", |b| if b { "1" } else { "0" }), mono(12.0), p.text);
+        }
+    }
+    painter.vline(area.left(), rect.y_range(), Stroke::new(1.0, p.surface0));
+}
+
+/// How it is sent, and the button. The text of a `.sub` file, when that was asked for.
+fn send(ui: &mut Ui, a: &mut Attempt, radio: &mut Radio, what: &str, p: &Palette, may_save: bool) -> Option<String> {
+    let mut save = None;
+    ui.label(RichText::new("Send").font(bold(28.0)));
+    ui.spacing_mut().item_spacing.y = 9.0;
+    let quiet = |text: &str| RichText::new(text).color(p.subtext);
+    let (sending, state) = {
+        let s = radio.shared();
+        (s.sending.clone(), s.state)
+    };
+    if radio.shared().found.is_none() {
+        radio.find();
+    }
+    which(ui, radio, p, state);
+    if a.draft.is_changed() {
+        ui.horizontal(|ui| {
+            if let Some(i) = choice(ui, p, &["As changed".to_string(), "As recorded".to_string()], usize::from(a.plain)) {
+                a.plain = i == 1;
+            }
+        });
+    }
+    let label = |ui: &mut Ui, text: &str| {
+        let from = ui.cursor().left();
+        let l = ui.label(quiet(text));
+        ui.add_space((78.0 - (l.rect.right() - from)).max(0.0));
+        l
+    };
+    ui.horizontal(|ui| {
+        let l = label(ui, "Frequency");
+        let color = if a.hz().is_some() { p.text } else { p.red };
+        ui.add(TextEdit::singleline(&mut a.frequency).font(mono(14.0)).text_color(color).desired_width(84.0).margin(Margin::symmetric(10, 6))).labelled_by(l.id);
+        ui.label(quiet("MHz"));
+    });
+    ui.horizontal(|ui| {
+        label(ui, "Signal");
+        if let Some(i) = choice(ui, p, &["OOK".to_string(), "2-FSK".to_string()], usize::from(a.fm)) {
+            a.fm = i == 1;
+        }
+    });
+    if a.fm {
+        ui.horizontal(|ui| {
+            label(ui, "Deviation");
+            ui.add(DragValue::new(&mut a.deviation_khz).range(0.5..=100.0).speed(0.1).fixed_decimals(1).prefix("±").suffix(" kHz"));
+        });
+    }
+    ui.horizontal(|ui| {
+        label(ui, "Times");
+        ui.add(DragValue::new(&mut a.times).range(1..=TIMES));
+        if a.times > 1 {
+            ui.label(quiet("with"));
+            ui.add(DragValue::new(&mut a.pause_ms).range(1..=PAUSE).suffix(" ms")).on_hover_text("The pause between them");
+            ui.label(quiet("between"));
+        }
+    });
+    let kind = radio.choice().and_then(|c| c.kind());
+    if kind != Some(kat_radio::devices::RadioKind::Flipper) {
+        let Power { vga, amp } = &mut radio.tuning.power;
+        ui.horizontal(|ui| {
+            label(ui, "Strength");
+            ui.spacing_mut().slider_width = ui.available_width() - 66.0;
+            ui.add(Slider::new(vga, 0..=47).show_value(false)).accessible_name("Strength");
+            ui.label(RichText::new(format!("{vga} dB")).font(mono(13.0)));
+        });
+        ui.horizontal(|ui| {
+            label(ui, "");
+            ui.checkbox(amp, "Amplifier").on_hover_text("About 11 dB more");
+        });
+    }
+    ui.add_space(2.0);
+    let message = a.message(what);
+    let air = message.as_ref().map_or(0.0, |m| m.air_us() as f64);
+    ui.label(quiet(&format!("On the air for {}", length(air))));
+    if let Some((_, h)) = &a.heard {
+        egui::Frame::new().fill(p.tint(if h.good { p.green } else { p.yellow }, 0.2)).corner_radius(10.0).inner_margin(11.0).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.add(egui::Label::new(&h.words).wrap());
+        });
+    }
+    let why = message.as_ref().map_or(Some("This is no frequency.".to_string()), Message::problem).or_else(|| radio.send_problem());
+    if let Some((watch, air_us, since)) = sending {
+        ui.ctx().request_repaint();
+        let share = if watch.share() > 0.0 { watch.share() } else { (since.elapsed().as_micros() as f32 / air_us.max(1) as f32).min(0.99) };
+        ui.add(egui::ProgressBar::new(share).fill(p.peach).desired_height(8.0));
+        let stop = Button::new(RichText::new("Stop sending").font(bold(15.0)).color(p.on_accent)).fill(p.red).stroke(Stroke::NONE);
+        if wide(ui, true, stop, 44.0).clicked() {
+            radio.stop_sending();
+        }
+    } else {
+        let button = Button::new(RichText::new("Send now").font(bold(15.0)).color(if why.is_none() { p.on_accent } else { p.subtext })).fill(if why.is_none() { p.peach } else { p.surface0 }).stroke(Stroke::NONE);
+        let mut response = wide(ui, why.is_none(), button, 44.0);
+        if let Some(why) = &why {
+            response = response.on_disabled_hover_text(why);
+        } else if state == State::On {
+            response = response.on_hover_text("The radio stops listening while it sends.");
+        }
+        if response.clicked() {
+            if let Some(m) = message.clone() {
+                if let Err(e) = radio.send_message(m) {
+                    radio.shared().trouble.push(e);
+                }
+            }
+        }
+        if let Some(why) = &why {
+            ui.add(egui::Label::new(quiet(why)).wrap());
+        }
+    }
+    if may_save && wide(ui, message.is_some(), Button::new("Save this signal"), 34.0).on_hover_text("As a .sub file, for a Flipper Zero or to open it here").clicked() {
+        save = message.map(|m| tx_sub_text(&m.pulses, m.frequency, m.modulation));
+    }
+    // What was sent, the latest first.
+    let sent: Vec<(String, String)> = {
+        let s = radio.shared();
+        s.sent.iter().rev().take(12).map(|x| (format!("{}{}", x.what, if x.stopped { ", stopped" } else { "" }), format!("{} at {:.3} MHz, {}", x.at.format("%H:%M:%S"), f64::from(x.frequency) / 1e6, length((x.end_us - x.start_us) as f64)))).collect()
+    };
+    ui.add(egui::Label::new(RichText::new("Send only to what is yours, or what you may test.").font(body(12.0)).color(p.subtext)).wrap());
+    if !sent.is_empty() {
+        ui.add_space(4.0);
+        ui.label(RichText::new("Sent").font(bold(14.0)));
+        ui.spacing_mut().item_spacing.y = 2.0;
+        for (what, when) in sent {
+            ui.add(egui::Label::new(what).truncate());
+            ui.label(RichText::new(when).font(mono(12.0)).color(p.subtext));
+            ui.add_space(4.0);
+        }
+    }
+    save
+}
