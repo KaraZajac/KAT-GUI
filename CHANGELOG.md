@@ -25,8 +25,15 @@ All notable changes to KAT-GUI are documented here.
 - **Edit**: a press changed in hex or bit by bit, with its checksum worked out again, and sent with a HackRF or a Flipper
   Zero, or saved as a `.sub`. What is to be sent is drawn, and read by KAT's decoders, first.
 - **Remotes**: every remote that was heard, with its presses by button and counter and its frames lined up. Remotes can
-  be named, noted and kept, and whole folders of recordings imported.
-- Flipper `.sub` files and IQ recordings, decoded by KAT's decoders.
+  be named, noted and kept, and whole folders of recordings imported. With the car a remote is of, the weaknesses that
+  were published of it.
+- **Protocols**: what KAT knows of every protocol it reads, and the remotes heard that use it.
+- **Settings**: the key files KAT-GUI shares with KAT, what is in each, and a line to add to one.
+- Several radios at once, each with its own frequency, settings and time line.
+- One press saved to a file of its own: a `.fob`, a Flipper RAW file or a Flipper key file.
+- The remote's number, the button and the counter are shown where they stand in the frame, on Capture, Reverse and Edit.
+- What a radio heard and nobody saved is kept, and offered at the next start.
+- Flipper `.sub` files, KAT's `.fob` files and IQ recordings, decoded by KAT's decoders.
 - Notes per recording, kept apart from it.
 - Catppuccin Mocha and Latte.
 - The signal work and the radios are [kat-core](https://github.com/KaraZajac/kat-core)'s, which KAT-GUI shares with

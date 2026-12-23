@@ -244,6 +244,31 @@ pub fn tag(ui: &mut Ui, p: &Palette, text: &str, accent: Color32) -> Response {
         .inner
 }
 
+/// A small button that is a picture; `name` is what it is called, `tip` what it does.
+pub fn icon(ui: &mut Ui, p: &Palette, name: &str, tip: &str, on: bool, draw: impl FnOnce(&egui::Painter, egui::Rect, Color32)) -> Response {
+    let response = ui.add(Button::new("").min_size(egui::vec2(34.0, 30.0)).fill(if on { p.surface0 } else { p.base }));
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
+    draw(ui.painter(), egui::Rect::from_center_size(response.rect.center(), egui::Vec2::splat(16.0)), p.text);
+    response.on_hover_text(tip)
+}
+
+/// Three sliders: settings.
+pub fn sliders(painter: &egui::Painter, r: egui::Rect, color: Color32) {
+    for (k, share) in [0.68, 0.3, 0.56].into_iter().enumerate() {
+        let y = r.top() + 2.5 + k as f32 * 5.5;
+        painter.hline(r.x_range(), y, Stroke::new(1.5, color));
+        painter.circle_filled(egui::pos2(r.left() + r.width() * share, y), 2.6, color);
+    }
+}
+
+/// A disc with one half filled: light and dark.
+pub fn halves(painter: &egui::Painter, r: egui::Rect, color: Color32) {
+    let (c, radius) = (r.center(), 7.0);
+    painter.circle_stroke(c, radius, Stroke::new(1.5, color));
+    let edge = (0..=24).map(|i| c + radius * egui::Vec2::angled(std::f32::consts::PI * (0.5 + i as f32 / 24.0)));
+    painter.add(egui::Shape::convex_polygon(edge.collect(), color, Stroke::NONE));
+}
+
 /// Something the user should know about what they see.
 pub fn warning(ui: &mut Ui, p: &Palette, text: &str) {
     egui::Frame::new().fill(p.tint(p.yellow, 0.22)).corner_radius(10.0).inner_margin(11.0).show(ui, |ui| {

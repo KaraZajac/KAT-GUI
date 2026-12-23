@@ -1,7 +1,9 @@
 //! The Remotes screen: every remote that was heard, with all its presses from all recordings: which button and which
 //! counter, the frames lined up under each other, and how it sends.
 
+use crate::keep;
 use crate::library::{self, At, Library, Press, Remote};
+use crate::protocols;
 use crate::theme::{self, body, bold, card, choice, facts, mono, mono_bold, tag, Palette};
 use crate::time::{length, seconds};
 use crate::wave;
@@ -34,6 +36,8 @@ pub enum Go {
     Press { id: String, path: PathBuf, n: usize, edit: bool },
     /// Write a report on a remote of the list.
     Report(usize),
+    /// Read about this protocol.
+    Protocol(String),
     /// Choose recordings to import, or a folder of them.
     Import { folder: bool },
     /// Forget what is kept of a remote of the list.
@@ -286,11 +290,9 @@ fn header(ui: &mut Ui, library: &mut Library, rows: &Rows, press: usize, i: usiz
     let r = &library.remotes[i];
     let kept = library.is_kept(&r.key());
     let source = rows.order.get(press).map(|at| &r.sources[at.source]);
-    let (mut name, mut keep, mut forget) = (r.name.clone(), false, false);
+    let (mut name, mut keep, mut forget, mut report, mut read_about) = (r.name.clone(), false, false, false, false);
     let mut buttons = |ui: &mut Ui| {
-        if theme::primary(ui, p, "Create report").on_hover_text("Everything on this screen, as a text file").clicked() {
-            *go = Some(Go::Report(i));
-        }
+        report |= theme::primary(ui, p, "Create report").on_hover_text("Everything on this screen, as a text file").clicked();
         let waveform = ui.add_enabled(source.is_some(), Button::new("Open waveform"));
         if waveform.on_hover_text("See the chosen press in Capture").clicked() {
             open = Some(false);
@@ -328,7 +330,7 @@ fn header(ui: &mut Ui, library: &mut Library, rows: &Rows, press: usize, i: usiz
         line.inner
     };
     ui.horizontal(|ui| {
-        ui.label(RichText::new(format!("{} remote", r.protocol)).color(p.subtext));
+        read_about = protocols::link(ui, p, &r.protocol);
         if let Some(number) = &r.number {
             tag(ui, p, number, p.blue);
         }
@@ -341,6 +343,12 @@ fn header(ui: &mut Ui, library: &mut Library, rows: &Rows, press: usize, i: usiz
     });
     if small {
         ui.horizontal(|ui| buttons(ui));
+    }
+    if report {
+        *go = Some(Go::Report(i));
+    }
+    if read_about {
+        *go = Some(Go::Protocol(r.protocol.clone()));
     }
     if renamed || keep {
         library.edit(i, |r| r.name = name);
@@ -532,6 +540,10 @@ fn frames(ui: &mut Ui, remote: &Remote, rows: &Rows, chosen: &mut usize, as_bits
 
 /// How it sends, one of its bursts, and what the user says of it.
 fn side(ui: &mut Ui, library: &mut Library, i: usize, p: &Palette) {
+    ScrollArea::vertical().id_salt("about-a-remote").auto_shrink([false, false]).show(ui, |ui| about(ui, library, i, p));
+}
+
+fn about(ui: &mut Ui, library: &mut Library, i: usize, p: &Palette) {
     let r = &library.remotes[i];
     let h = &r.how;
     ui.label(RichText::new("How it sends").font(bold(14.0)));
@@ -547,9 +559,27 @@ fn side(ui: &mut Ui, library: &mut Library, i: usize, p: &Palette) {
         wave::outline(ui.painter(), &h.burst, rect.shrink2(egui::vec2(8.0, 14.0)), p.mauve);
     }
     ui.add_space(8.0);
+    ui.label(RichText::new("Car").font(bold(14.0)));
+    let (mut car, key) = (r.car.clone(), r.key());
+    ui.scope(|ui| {
+        ui.spacing_mut().item_spacing.y = 4.0;
+        if keep::car(ui, p, &mut car, &key) {
+            library.edit(i, |r| r.car = car.clone());
+        }
+    });
+    match car.weaknesses() {
+        None => {
+            ui.add(egui::Label::new(RichText::new("Enter year, make and model, and the weaknesses that were published of it are listed here.").color(p.subtext)).wrap());
+        }
+        Some(found) if found.is_empty() => {
+            ui.add(egui::Label::new(RichText::new("KAT knows of no published weakness of this car.").color(p.subtext)).wrap());
+        }
+        Some(found) => found.into_iter().for_each(|v| protocols::weakness(ui, p, v, &[])),
+    }
+    ui.add_space(8.0);
     let title = ui.label(RichText::new("Notes").font(bold(14.0)));
-    let mut note = r.note.clone();
-    let size = egui::vec2(ui.available_width(), ui.available_height().max(60.0));
+    let mut note = library.remotes[i].note.clone();
+    let size = egui::vec2(ui.available_width(), ui.available_height().max(110.0));
     let edit = TextEdit::multiline(&mut note).hint_text(RichText::new("Whose key is it? What did you try?").color(p.subtext)).margin(Margin::same(10));
     if ui.add_sized(size, edit).labelled_by(title.id).changed() {
         library.edit(i, |r| r.note = note);

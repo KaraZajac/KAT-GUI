@@ -18,12 +18,14 @@ In `crates/kat-gui/src`:
 
 | Files | What they are |
 |---|---|
-| `live.rs`, `waterfall.rs`, `session.rs`, `capture.rs`, `analysis.rs`, `reverse.rs`, `edit.rs`, `remotes.rs` | One module per screen |
-| `radio.rs`, `playback.rs` | The radio, on threads of its own: finding, starting and tuning it, what it hears, kept for the screens (`Shared`), and sending. A recording played as a radio |
+| `live.rs`, `waterfall.rs`, `session.rs`, `capture.rs`, `analysis.rs`, `reverse.rs`, `edit.rs`, `remotes.rs`, `protocols.rs`, `settings.rs` | One module per screen |
+| `radio.rs`, `playback.rs` | A radio, on threads of its own: finding, starting and tuning it, what it hears, kept for the screens (`Shared`), and sending. A recording played as a radio |
+| `radios.rs` | All the radios there are (one, or several at once), which of them is in front, and what they heard written down for the next start |
 | `receiver.rs`, `fall.rs` | What the two live screens share: the panel on the right, and the moving picture of the spectrum |
 | `widths.rs`, `bench.rs` | Analysis: how many pulses there are of each length. Reverse and Edit: a signal, the rules it is read by, its fields and its checksums |
 | `frame.rs` | Edit: a frame that is being changed, and the hex and bits it is changed in |
-| `library.rs` | Remotes: every remote that was heard, those that are kept, and importing recordings |
+| `library.rs` | Remotes: every remote that was heard, those that are kept, their cars, and importing recordings |
+| `keep.rs` | The window that saves one press to a file of its own |
 | `lanes.rs`, `wave.rs`, `time.rs`, `theme.rs` | What all screens share: lanes, the carrier's line, the stretch of time on screen, colours and fonts |
 | `doc.rs`, `notes.rs` | An open recording and how it is being looked at; what the user writes about it |
 | `app.rs` | Which recordings are open, which screen is shown, opening files |
@@ -42,7 +44,8 @@ ln -s /path/to/KAT-Recordings IMPORTS
 ```
 
 The interface is tested without a window, and without a radio: a recording is played instead, what is sent goes to
-the test (`How::sink`), and no radio that is plugged in is touched. A few tools are kept among the tests:
+the test (`How::sink`), and no radio that is plugged in is touched. The tests share one set of keys, so none of them
+loads a key file (`Start::keys` stays empty). A few tools are kept among the tests:
 
 ```
 # Draw the screens into a folder, to look at or for the README
@@ -55,6 +58,10 @@ KAT_OPEN=/path/to/folder cargo test --release a_whole_library -- --ignored --noc
 KAT_OPEN=/path/to/recording.sub cargo test frame_times -- --ignored --nocapture
 # Listen with the radio that is plugged in: two frequencies, a recording, and whether samples are lost
 cargo test a_real_radio -- --ignored --nocapture --skip sends
+# The same radio while another is looked for and taken away
+cargo test a_real_radio_beside -- --ignored --nocapture
+# Live and Waterfall with as many radios as there are recordings
+KAT_GUI_SHOTS=/tmp/shots KAT_GUI_IQ=/path/to/one.cs8:/path/to/another.cs8 cargo test shots_of_several -- --ignored
 # Send with the HackRF that is plugged in: a frame made up here, on 915 MHz, at the lowest strength, under a second
 cargo test a_real_radio_sends -- --ignored --nocapture
 ```

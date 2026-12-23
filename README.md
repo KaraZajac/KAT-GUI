@@ -18,8 +18,13 @@ by bit, and sends it. So far it has been run on Linux only.
 - Two of its bursts are drawn up close, to see how clean the signal is.
 - Double-click a press to look at it in Capture while the radio goes on listening, or press *Change and send* to
   work on it right away.
+- *Add radio* lets up to four radios listen at the same time, each on a frequency of its own, their time lines one
+  under the other.
+- What was heard and not saved is offered again the next time, also after a crash.
 
 ![The Live screen: spectrum, level, bursts and presses running along, with two bursts up close](docs/images/live-mocha.png)
+
+![Two radios at once: a car key on 434.25 MHz above, another on 433.92 MHz below](docs/images/radios-mocha.png)
 
 **Waterfall** shows where in the band something is sent.
 
@@ -39,9 +44,12 @@ opened when you stop. What was heard can also be saved as a Flipper `.sub`.
 - Bits, bytes and frames are lined up under the carrier, each bit at its place in time. They are the decoder's
   own bits, or, where a protocol scrambles or turns them, the bits as they were sent (the lane says which). A
   few protocols have no bits lane yet.
-- The *Fields* lane says what the bits are, also of a signal no decoder reads: the fields you named in Reverse,
-  what counts or changes, and the checksum, green where it holds and red where it fails.
+- The *Fields* lane says what the bits are: the remote's number, the button and the counter where KAT's decoder
+  reads them, the fields you named in Reverse, and the checksum, green where it holds and red where it fails. Of a
+  signal no decoder reads it says what counts, changes or stays.
 - The next press can be lined up below, with the bytes that changed marked.
+- *Save press* makes a file of one press: a `.fob` of KAT with the car it is of, or a `.sub` for a Flipper Zero, with
+  the pulses or with the frame alone.
 
 **Session** lays the whole recording out in time.
 
@@ -97,15 +105,29 @@ you press *Send now* on this screen.
   changed marked.
 - Give a remote a name or a note, or press *Keep*, and it stays in the list with its presses when its recordings are
   closed. Live and Capture call it by its name from then on, and it grows with every recording of it that you open.
+- Say which car it is of, and the weaknesses that were published of that car (CVE) are listed.
 - *Import recordings* reads files or a whole folder and keeps every remote in them.
 
 ![The Remotes screen: a car key's presses by button and counter, and its frames lined up](docs/images/remotes-mocha.png)
+
+**Protocols** says what KAT knows of each protocol it reads, more than 170 of them.
+
+- Where its remotes send, how, with what kind of code, which buttons they have, whether KAT checks a checksum, and
+  the remotes you have that use it.
+- Search by name, make or kind of code, or click a protocol's name on another screen. *Read more* opens its page in
+  [KAT's documentation](https://kat.karazajac.io).
+
+![The Protocols screen: how a car key's protocol sends, its buttons, and published weaknesses](docs/images/protocols-latte.png)
+
+**Settings** (the sliders in the bar) lists your key files. KAT-GUI uses the ones KAT has, in `~/.config/KAT`: with a key
+of yours it reads the remotes that need it. It shows how many keys are in each file, what they are called and which
+lines cannot be read, never the keys themselves, and it can add one.
 
 A recording is never changed. Your notes and the remotes you keep are in KAT-GUI's own folder on your computer:
 `~/.local/share/kat-gui` on Linux, `%APPDATA%\kat-gui` on Windows, `~/Library/Application Support/kat-gui` on macOS.
 Notes are filed under the recording's checksum, so they are found again when the file is moved or renamed.
 
-Colours are Catppuccin Mocha or Latte; the button in the bar changes them.
+Colours are Catppuccin Mocha or Latte; the half-filled disc in the bar changes them.
 
 ## Radios
 
@@ -118,17 +140,19 @@ Colours are Catppuccin Mocha or Latte; the button in the bar changes them.
 
 A radio cannot hear while it sends: listening stops for that moment and goes on by itself.
 
-KAT-GUI has been tried with a HackRF One. The others run on the code KAT uses them with
+KAT-GUI has been tried with a HackRF One, and several radios at once with that one and played recordings. The others run on the code KAT uses them with
 ([its radio hardware section](https://github.com/KaraZajac/KAT#radio-hardware) says what each needs, and which USB
 permissions or drivers), but have not been tried in KAT-GUI yet.
 
-Without a radio, `kat-gui --play recording.cs8` plays an IQ recording as if one heard it.
+Without a radio, `kat-gui --play recording.cs8` plays an IQ recording as if one heard it. Given twice, `--play` plays
+two at once, as if two radios did.
 
 ## What it opens
 
 | Files | From |
 |---|---|
 | `.sub` | Flipper Zero, RAW recordings and saved keys |
+| `.fob` | KAT, KAT Mobile and KAT-GUI: one press with everything that is known of it |
 | `.cs8`, `.cu8`, `.cf32`, `.C8`, `.C16` | IQ from a HackRF, an RTL-SDR, a PortaPack, GNU Radio or URH |
 
 An IQ file's frequency and sample rate are read from its name (`…_433920000Hz_2000000sps.cs8`) or from the

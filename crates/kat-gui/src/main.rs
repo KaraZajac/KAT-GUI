@@ -11,16 +11,20 @@ mod doc;
 mod edit;
 mod fall;
 mod frame;
+mod keep;
 mod lanes;
 mod library;
 mod live;
 mod notes;
 mod playback;
+mod protocols;
 mod radio;
+mod radios;
 mod receiver;
 mod remotes;
 mod reverse;
 mod session;
+mod settings;
 #[cfg(test)]
 mod tests;
 mod theme;
@@ -37,16 +41,23 @@ const HELP: &str = "KAT-GUI, the desktop interface of KAT
 Usage: kat-gui [RECORDING]...
        kat-gui --play RECORDING
 
-Opens Flipper .sub files and IQ recordings (.cs8, .cu8, .cf32, .C8, .C16).
+Opens Flipper .sub files, KAT's .fob files, and IQ recordings (.cs8, .cu8,
+.cf32, .C8, .C16).
 Without one it starts with the radio: a HackRF, an RTL-SDR, a Flipper Zero, or
 what SoapySDR drives. A HackRF and a Flipper Zero can send too, from the
 screen Edit.
 
---play offers an IQ recording beside the radios, and plays it as if one heard it.";
+--play offers an IQ recording beside the radios, and plays it as if one heard it.
+Give it several times to play several recordings at once, each as a radio.";
 
 /// Where recordings of the radio go: a folder KAT among the user's documents.
 fn recordings() -> Option<PathBuf> {
     dirs::document_dir().or_else(dirs::home_dir).map(|d| d.join("KAT"))
+}
+
+/// The folder with the user's own keys, which is KAT's.
+fn keys() -> Option<PathBuf> {
+    dirs::home_dir().map(|h| h.join(".config").join("KAT"))
 }
 
 fn main() -> eframe::Result {
@@ -54,12 +65,12 @@ fn main() -> eframe::Result {
     if std::env::args_os().nth(1).is_some_and(|a| a == kat_radio::SOAPY_HELPER_FLAG) {
         std::process::exit(kat_radio::soapy_helper_main(std::env::args_os().skip(2).map(|a| a.to_string_lossy().into_owned())));
     }
-    let mut start = app::Start { dir: notes::data_dir(), recordings: recordings(), ..Default::default() };
+    let mut start = app::Start { dir: notes::data_dir(), recordings: recordings(), keys: keys(), ..Default::default() };
     let mut args = std::env::args_os().skip(1);
     while let Some(arg) = args.next() {
         match arg.to_str() {
             Some("--play") => match args.next() {
-                Some(file) => start.radio.play = Some(PathBuf::from(file)),
+                Some(file) => start.radio.play.push(PathBuf::from(file)),
                 None => {
                     eprintln!("kat-gui: --play needs a recording");
                     std::process::exit(2);

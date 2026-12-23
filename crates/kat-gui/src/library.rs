@@ -6,6 +6,8 @@ use crate::doc;
 use kat_core::parts::{self, Part, Reading};
 use kat_core::protocols;
 use kat_core::recording::{can_open, Recording};
+use kat_core::save::About;
+use kat_core::vuln_db::{match_vulns, VulnEntry};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -89,6 +91,50 @@ pub struct How {
     pub burst: Vec<i32>,
 }
 
+/// The car a remote is of, as the user says it, or a `.fob` file.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Car {
+    pub year: String,
+    pub make: String,
+    pub model: String,
+    /// Where it was sold: NA, EU.
+    pub region: String,
+}
+
+impl Car {
+    fn of(about: &About) -> Self {
+        Self { year: about.year.map_or(String::new(), |y| y.to_string()), make: about.make.clone(), model: about.model.clone(), region: about.region.clone() }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        [&self.year, &self.make, &self.model, &self.region].iter().all(|s| s.trim().is_empty())
+    }
+
+    /// Year, make and model, as far as they are known.
+    pub fn title(&self) -> String {
+        [&self.year, &self.make, &self.model].iter().map(|s| s.trim()).filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" ")
+    }
+
+    /// What is written about it in a `.fob` file.
+    pub fn about(&self, button: &str, notes: &str) -> About {
+        let own = |s: &str| s.trim().to_string();
+        About { year: self.year.trim().parse().ok(), make: own(&self.make), model: own(&self.model), region: own(&self.region), command: own(button), notes: own(notes) }
+    }
+
+    /// The published weaknesses of it, each once. None: too little is known of the car to look them up.
+    pub fn weaknesses(&self) -> Option<Vec<&'static VulnEntry>> {
+        let known = |s: &str| !s.trim().is_empty();
+        if !(known(&self.year) && known(&self.make) && known(&self.model)) {
+            return None;
+        }
+        let mut found = match_vulns(Some(self.year.trim()), Some(self.make.trim()), Some(self.model.trim()), Some(self.region.trim()));
+        let mut seen = HashSet::new();
+        found.retain(|v| seen.insert(v.cve));
+        Some(found)
+    }
+}
+
 /// A remote and everything known of it.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -99,6 +145,8 @@ pub struct Remote {
     /// What the user calls it, and says of it.
     pub name: String,
     pub note: String,
+    #[serde(skip_serializing_if = "Car::is_empty")]
+    pub car: Car,
     pub how: How,
     pub sources: Vec<Source>,
     /// How many presses [`Remote::order`] lists, once it is in [`Library::remotes`].
@@ -146,6 +194,13 @@ impl Remote {
         }
         if self.how != other.how && (self.how.burst.is_empty() || self.sources.len() == 1) {
             (self.how, changed) = (other.how.clone(), true);
+        }
+        // What the user says of it stands; a file can only say more.
+        if self.car.is_empty() && !other.car.is_empty() {
+            (self.car, changed) = (other.car.clone(), true);
+        }
+        if self.note.trim().is_empty() && !other.note.trim().is_empty() {
+            (self.note, changed) = (other.note.clone(), true);
         }
         changed || self.sources.len() != before
     }
@@ -198,7 +253,7 @@ impl Remote {
         if text.is_empty() {
             return true;
         }
-        [&self.name, &self.protocol, self.number.as_ref().unwrap_or(&self.protocol), &self.note].iter().any(|s| s.to_lowercase().contains(&text))
+        [&self.name, &self.protocol, self.number.as_ref().unwrap_or(&self.protocol), &self.note, &self.car.title()].iter().any(|s| s.to_lowercase().contains(&text))
     }
 
     /// Its file's name: letters every system takes.
@@ -228,6 +283,7 @@ impl Remote {
         let h = &self.how;
         line("Protocol", self.protocol.clone());
         line("Remote", self.number.clone().unwrap_or_default());
+        line("Car", [self.car.title(), self.car.region.trim().to_string()].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(", "));
         line("Frequency", format!("{:.3} MHz", f64::from(h.frequency_hz) / 1e6));
         line("Signal", h.signal.clone());
         line("Coding", h.coding.clone());
@@ -252,6 +308,9 @@ impl Remote {
         }
         if pressed.iter().any(|p| p.as_sent) {
             out += "\nThe bits are written as they were sent: this protocol's decoder turns them into others.\n";
+        }
+        for v in self.car.weaknesses().unwrap_or_default() {
+            out += &format!("\n{}\n{}\n{}\n", v.cve, v.description, v.url);
         }
         if !self.note.trim().is_empty() {
             out += &format!("\nNotes\n{}\n", self.note.trim());
@@ -318,7 +377,8 @@ pub fn remotes_in(rec: &Recording, id: &str, parts: &[Part]) -> Vec<Remote> {
             })
         });
         let source = Source { id: id.to_string(), name: rec.name.clone(), path: rec.path.clone(), presses: heard.collect() };
-        Remote { how: how(rec, parts, &presses), protocol, number, sources: vec![source], ..Remote::default() }
+        let (car, note) = rec.about.as_ref().map(|a| (Car::of(a), a.notes.clone())).unwrap_or_default();
+        Remote { how: how(rec, parts, &presses), protocol, number, sources: vec![source], car, note, ..Remote::default() }
     };
     rec.remotes().into_iter().map(of).collect()
 }
@@ -419,7 +479,7 @@ impl Library {
         self.kept = read.unwrap_or_default();
         // What was kept while they were read.
         for r in mine {
-            self.keep(&r);
+            self.keep(&r, true);
         }
         self.list();
     }
@@ -450,7 +510,7 @@ impl Library {
         let mut fresh = 0;
         let keys: Vec<String> = some.iter().map(Remote::key).collect();
         for r in &some {
-            fresh += usize::from(self.keep(r));
+            fresh += usize::from(self.keep(r, false));
         }
         if !some.is_empty() {
             self.list();
@@ -557,16 +617,20 @@ impl Library {
         self.kept.iter().any(|r| r.key() == key)
     }
 
-    /// Keep a remote, or add to the one that is kept. Whether it is a new one.
-    fn keep(&mut self, remote: &Remote) -> bool {
+    /// Keep a remote, or add to the one that is kept; `said`: what it says of the remote is the user's last word. Whether
+    /// it is a new one.
+    fn keep(&mut self, remote: &Remote, said: bool) -> bool {
         let key = remote.key();
         let (changed, new) = match self.kept.iter_mut().find(|r| r.key() == key) {
             Some(own) => {
                 let mut changed = own.add(remote);
                 for (own, new) in [(&mut own.name, &remote.name), (&mut own.note, &remote.note)] {
-                    if !new.is_empty() && own != new {
+                    if said && !new.is_empty() && own != new {
                         (*own, changed) = (new.clone(), true);
                     }
+                }
+                if said && !remote.car.is_empty() && own.car != remote.car {
+                    (own.car, changed) = (remote.car.clone(), true);
                 }
                 (changed, false)
             }
@@ -608,6 +672,12 @@ impl Library {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("{} could not be forgotten: {e}", r.title())),
             _ => Ok(()),
         }
+    }
+
+    /// The remote that is heard in `source`, by its place in the list.
+    pub fn place(&self, protocol: &str, number: Option<&str>, source: &str) -> Option<usize> {
+        let key = key(protocol, number, source);
+        self.remotes.iter().position(|r| r.key() == key)
     }
 
     /// What the user calls a remote that is heard in `source`.
@@ -811,6 +881,28 @@ mod tests {
         assert_eq!((l.remotes.len(), l.remotes[0].note.as_str()), (1, "Found on the desk"));
         assert!(l.remotes[0].has("desk") && l.remotes[0].has("ford") && !l.remotes[0].has("opel"));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// What a `.fob` says of the car comes along, and what the user says stands.
+    #[test]
+    fn a_car_and_its_weaknesses() {
+        let civic = Car { year: "2018".into(), make: "honda".into(), model: " Civic ".into(), region: "NA".into() };
+        let found = civic.weaknesses().unwrap();
+        assert_eq!(found.iter().map(|v| v.cve).collect::<Vec<_>>(), ["CVE-2022-27254", "CVE-2019-20626"]);
+        assert_eq!(Car { year: "2009".into(), ..civic.clone() }.weaknesses().map(|w| w.len()), Some(0));
+        assert!(Car { model: String::new(), ..civic.clone() }.weaknesses().is_none(), "too little is known");
+        let about = civic.about("Unlock", "mine");
+        assert_eq!((about.year, about.model.as_str(), about.command.as_str(), about.notes.as_str()), (Some(2018), "Civic", "Unlock", "mine"));
+        assert_eq!(Car::of(&about).title(), "2018 honda Civic");
+
+        let mut r = remote("a", false, vec![press(0, "Lock", Some(1), "01")]);
+        let mut fob = remote("b", false, vec![press(0, "Lock", Some(2), "02")]);
+        (fob.car, fob.note) = (civic.clone(), "From a file".into());
+        assert!(r.add(&fob) && r.car == civic && r.note == "From a file" && r.has("civic"));
+        assert!(r.report().contains("Car        2018 honda Civic, NA") && r.report().contains("https://nvd.nist.gov/vuln/detail/CVE-2022-27254"));
+        r.car.year = "2019".into();
+        r.add(&fob);
+        assert_eq!(r.car.year, "2019");
     }
 
     #[test]

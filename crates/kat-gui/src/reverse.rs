@@ -405,11 +405,12 @@ fn bits(ui: &mut Ui, doc: &mut Doc, b: &mut Bench, p: &Palette, flavour: Flavour
     go
 }
 
-/// The fields of the frame, each with its colour: those with a name, and the checksums.
+/// The fields of the frame, each with its colour: those with a name, the checksums, and the decoder's numbers.
 pub fn colored(b: &Bench, p: &Palette) -> Vec<(Field, Option<Color32>)> {
     let color = |f: &Field| match f.is {
         Is::Named(i) => Some(field_color(p, i)),
         Is::Check(_) => Some(p.green),
+        Is::Number(which) => Some([p.blue, p.yellow, p.teal][which]),
         Is::Plain(_) => None,
     };
     b.shown().into_iter().map(|f| (f.clone(), color(&f))).collect()

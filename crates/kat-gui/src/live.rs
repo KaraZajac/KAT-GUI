@@ -1,9 +1,11 @@
 //! The Live screen: what a radio hears, as it comes: the spectrum, its level, the bursts and the presses of
-//! each remote on a time line that runs along, and two bursts up close.
+//! each remote on a time line that runs along, and two bursts up close. With several radios the time lines run
+//! one under the other.
 
 use crate::lanes::{self, Pick, NAMES, RULER};
 use crate::library::Library;
-use crate::radio::{Air, Radio, State};
+use crate::radio::{Air, State};
+use crate::radios::{Radios, Unit};
 use crate::receiver::{self, Followed, Go, Sight, CLOSE_US, WINDOWS};
 use crate::theme::{body as text, bold, mono, Flavour, Palette};
 use crate::time::{seconds, View};
@@ -19,79 +21,144 @@ const REMOTE: f32 = 46.0;
 const REMOTES: usize = 3;
 /// The height of a burst up close.
 const CLOSE: f32 = 104.0;
+/// One of several radios: the line with its name, and the least height of all of it.
+const HEAD: f32 = 30.0;
+const LEAST: f32 = 236.0;
 
-pub fn show(ui: &mut Ui, radio: &mut Radio, sight: &mut Sight, library: &Library, p: &Palette, flavour: Flavour, into: Option<&PathBuf>) -> Option<Go> {
-    let state = radio.shared().state;
+pub fn show(ui: &mut Ui, radios: &mut Radios, library: &Library, p: &Palette, flavour: Flavour, into: Option<&PathBuf>) -> Option<Go> {
     let mut go = None;
     Panel::right("live-side").exact_size(292.0).resizable(false).frame(egui::Frame::new().fill(p.mantle).inner_margin(Margin::same(16))).show(ui, |ui| {
         {
-            let s = radio.shared();
-            let press = sight.press(s.air.live.recording());
-            receiver::heard(ui, p, &s.air, press, state, library);
+            let u = radios.front();
+            let s = u.radio.shared();
+            let press = u.sight.press(s.air.live.recording());
+            receiver::heard(ui, p, &s.air, press, s.state, library);
         }
         ui.add_space(8.0);
-        go = receiver::side(ui, radio, sight, p, into, false);
+        go = receiver::side(ui, radios, p, into, false);
     });
     CentralPanel::default().frame(egui::Frame::new().fill(p.base)).show(ui, |ui| {
         ui.spacing_mut().item_spacing.y = 0.0;
-        tools(ui, radio, sight, p);
-        let (samples, shared) = {
+        tools(ui, radios, p);
+        let look = |ui: &mut Ui, u: &mut Unit, high: f32, alone: bool| {
+            let Unit { radio, sight, .. } = u;
             let s = radio.shared();
-            (s.samples, s)
+            let air = &s.air;
+            let passed = f64::from(ui.input(|i| i.stable_dt).min(0.2));
+            let view = sight.time(air, s.state == State::On, passed);
+            let sent: Vec<(u64, u64)> = s.sent.iter().map(|s| (s.start_us, s.end_us)).chain(s.sending.iter().map(|(_, _, since)| (air.now_us.saturating_sub(since.elapsed().as_micros() as u64), air.now_us))).collect();
+            let pick = lanes(ui, air, sight, library, p, flavour, &view, s.samples, &sent, high);
+            if let Some(pick) = &pick {
+                sight.chosen = Some(pick.press);
+            }
+            if alone {
+                close_up(ui, air, sight, p);
+            }
+            pick
         };
-        let air = &shared.air;
-        let passed = f64::from(ui.input(|i| i.stable_dt).min(0.2));
-        let view = sight.time(air, state == State::On, passed);
-        let sent: Vec<(u64, u64)> = shared.sent.iter().map(|s| (s.start_us, s.end_us)).chain(shared.sending.iter().map(|(_, _, since)| (air.now_us.saturating_sub(since.elapsed().as_micros() as u64), air.now_us))).collect();
-        if let Some(pick) = lanes(ui, air, sight, library, p, flavour, &view, samples, &sent) {
-            sight.chosen = Some(pick.press);
-            if pick.twice {
+        if !radios.several() {
+            let high = ui.available_height() - 2.0 * CLOSE - 44.0;
+            if let Some(pick) = look(ui, radios.front_mut(), high, true).filter(|k| k.twice) {
                 go = Some(Go::Capture(pick.press));
             }
+            return;
         }
-        close_up(ui, air, sight, p);
+        let high = (ui.available_height() / radios.all.len() as f32).max(LEAST);
+        let mut show = None;
+        egui::ScrollArea::vertical().id_salt("radios").auto_shrink([false, false]).show(ui, |ui| {
+            for i in 0..radios.all.len() {
+                let on = radios.is_front(i);
+                let u = &mut radios.all[i];
+                ui.push_id(u.number, |ui| {
+                    if head(ui, u, on, p) {
+                        show = Some((i, None));
+                    }
+                    if let Some(pick) = look(ui, u, high - HEAD, false) {
+                        show = Some((i, Some(pick).filter(|k| k.twice)));
+                    }
+                });
+            }
+        });
+        if let Some((i, pick)) = show {
+            radios.show(i);
+            go = pick.map(|k| Go::Capture(k.press)).or(go);
+        }
     });
     go
 }
 
-fn tools(ui: &mut Ui, radio: &Radio, sight: &mut Sight, p: &Palette) {
+/// The line over the lanes of one of several radios; whether it was clicked, to have it in front.
+fn head(ui: &mut Ui, u: &Unit, on: bool, p: &Palette) -> bool {
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(ui.available_width(), HEAD), Sense::click());
+    let (state, name) = (u.state(), u.name());
+    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, format!("Show {name}")));
+    let painter = ui.painter_at(rect);
+    painter.rect_filled(rect, 0.0, if on { p.tint(p.mauve, 0.2) } else { p.crust });
+    receiver::light(ui, p, rect.left_center() + egui::vec2(20.0, 0.0), state);
+    let presses = u.radio.shared().air.live.recording().presses.len();
+    let many = if presses == 1 { "1 press".to_string() } else { format!("{presses} presses") };
+    let end = painter.text(rect.right_center() - egui::vec2(16.0, 0.0), Align2::RIGHT_CENTER, many, text(13.0), p.subtext).left();
+    let painter = painter.with_clip_rect(rect.with_max_x(end - 10.0));
+    let words = format!("{} MHz", receiver::mhz(u.radio.frequency()));
+    let next = painter.text(rect.left_center() + egui::vec2(34.0, 0.0), Align2::LEFT_CENTER, words, crate::theme::mono_bold(14.0), p.text).right();
+    let name = if state == State::Off { format!("{name}, stopped") } else { name };
+    painter.text(Pos2::new(next + 14.0, rect.center().y), Align2::LEFT_CENTER, name, text(14.0), p.subtext);
+    response.clicked()
+}
+
+fn tools(ui: &mut Ui, radios: &mut Radios, p: &Palette) {
     egui::Frame::new().inner_margin(Margin::symmetric(16, 10)).show(ui, |ui| {
         ui.spacing_mut().item_spacing.y = 6.0;
         ui.horizontal_wrapped(|ui| {
-            let rate = radio.shared().air.rows.as_ref().filter(|r| r.count > 0).map(|r| r.rate);
-            let wide = rate.map_or(String::new(), |rate| format!(", {} wide", lanes::width(f64::from(rate))));
-            ui.label(RichText::new(format!("{:.3} MHz{wide}", f64::from(radio.frequency()) / 1e6)).font(bold(16.0)));
+            if !radios.several() {
+                let radio = &radios.front().radio;
+                let rate = radio.shared().air.rows.as_ref().filter(|r| r.count > 0).map(|r| r.rate);
+                let wide = rate.map_or(String::new(), |rate| format!(", {} wide", lanes::width(f64::from(rate))));
+                ui.label(RichText::new(format!("{:.3} MHz{wide}", f64::from(radio.frequency()) / 1e6)).font(bold(16.0)));
+            }
+            // (Of several each has a line of its own below.)
+            receiver::add(ui, radios);
             ui.add_space(6.0);
-            let at = WINDOWS.iter().position(|w| *w >= sight.window).unwrap_or(WINDOWS.len() - 1);
+            let window = radios.front().sight.window;
+            let at = WINDOWS.iter().position(|w| *w >= window).unwrap_or(WINDOWS.len() - 1);
+            let mut wanted = None;
             if ui.add_enabled(at + 1 < WINDOWS.len(), Button::new("Zoom out")).clicked() {
-                sight.window = WINDOWS[at + 1];
+                wanted = Some(WINDOWS[at + 1]);
             }
             if ui.add_enabled(at > 0, Button::new("Zoom in")).clicked() {
-                sight.window = WINDOWS[at - 1];
+                wanted = Some(WINDOWS[at - 1]);
             }
-            if ui.button("Latest press").on_hover_text("Follow what comes in").clicked() {
-                sight.chosen = None;
+            let latest = ui.button("Latest press").on_hover_text("Follow what comes in").clicked();
+            let clear = ui.button("Clear").on_hover_text("Forget everything heard so far").clicked();
+            for u in &mut radios.all {
+                u.sight.window = wanted.unwrap_or(window);
+                if latest {
+                    u.sight.chosen = None;
+                }
+                if clear {
+                    u.radio.clear();
+                    u.sight.forget();
+                    u.is_done_with();
+                }
             }
-            if ui.button("Clear").on_hover_text("Forget everything heard so far").clicked() {
-                radio.clear();
-                sight.forget();
-            }
-            lanes::at_the_end(ui, p, &format!("last {:.0} s", sight.window));
+            lanes::at_the_end(ui, p, &format!("last {window:.0} s"));
         });
     });
 }
 
 #[allow(clippy::too_many_arguments)]
-fn lanes(ui: &mut Ui, air: &Air, sight: &mut Sight, library: &Library, p: &Palette, flavour: Flavour, view: &View, samples: bool, sent: &[(u64, u64)]) -> Option<Pick> {
+fn lanes(ui: &mut Ui, air: &Air, sight: &mut Sight, library: &Library, p: &Palette, flavour: Flavour, view: &View, samples: bool, sent: &[(u64, u64)], high: f32) -> Option<Pick> {
     let rec = air.live.recording();
     // The remotes heard within the time on screen, the latest first; a remote's lane stays while it is there.
     let mut remotes: Vec<_> = rec.remotes().into_iter().filter(|r| r.2.last().is_some_and(|&i| rec.presses[i].end_us as f64 > view.start)).collect();
     remotes.sort_by_key(|r| std::cmp::Reverse(r.2.last().map(|&i| rec.presses[i].start_us)));
-    remotes.truncate(REMOTES);
+    // With little room the level makes way first, then all remotes but the latest.
+    let tight = high < 400.0;
+    remotes.truncate(if tight { 1.max(((high - LEAST) / REMOTE) as usize + 1).min(REMOTES) } else { REMOTES });
     remotes.sort_by_key(|r| r.2.first().copied());
-    let fixed = RULER + if samples { LEVEL } else { 0.0 } + BURSTS + REMOTE * remotes.len().max(1) as f32;
-    let below = 2.0 * CLOSE + 44.0;
-    let main = (ui.available_height() - below - fixed).max(110.0);
+    let with_level = samples && !tight;
+    let fixed = RULER + if with_level { LEVEL } else { 0.0 } + BURSTS + REMOTE * remotes.len().max(1) as f32;
+    let main = (high - fixed).max(if tight { 60.0 } else { 110.0 });
     let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), fixed + main), Sense::hover());
     let body = Rect::from_min_max(Pos2::new(rect.left() + NAMES, rect.top()), rect.max);
     let mut top = rect.top() + RULER;
@@ -101,7 +168,7 @@ fn lanes(ui: &mut Ui, air: &Air, sight: &mut Sight, library: &Library, p: &Palet
         r
     };
     let picture = lane(main);
-    let level = samples.then(|| lane(LEVEL));
+    let level = with_level.then(|| lane(LEVEL));
     let bursts = lane(BURSTS);
     let rows: Vec<Rect> = (0..remotes.len().max(1)).map(|_| lane(REMOTE)).collect();
 

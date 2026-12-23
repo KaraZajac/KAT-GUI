@@ -365,7 +365,7 @@ fn side(ui: &mut Ui, doc: &mut Doc, p: &Palette) {
     rows.push(("Length", length(doc.total())));
     facts(ui, p, "recording", &rows);
     if let Some(note) = &doc.rec.note {
-        warning(ui, p, &format!("Damaged file: {note}"));
+        warning(ui, p, note);
     }
     settings(ui, doc, p);
     ui.add_space(6.0);

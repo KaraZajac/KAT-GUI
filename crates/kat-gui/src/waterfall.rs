@@ -2,7 +2,8 @@
 //! with the presses that were read marked where they were sent.
 
 use crate::lanes;
-use crate::radio::{Radio, Rows, State};
+use crate::radio::{Rows, State};
+use crate::radios::{Radios, Unit};
 use crate::receiver::{self, Go, Sight};
 use crate::theme::{body as text, bold, mono, toggle, Flavour, Palette};
 use crate::time::{ticks, View};
@@ -16,14 +17,21 @@ const AXIS: f32 = 28.0;
 const ZOOMS: [f64; 4] = [1.0, 2.0, 4.0, 8.0];
 const LINES: [&str; 3] = ["Now", "Peaks", "Noise"];
 
-pub fn show(ui: &mut Ui, radio: &mut Radio, sight: &mut Sight, p: &Palette, flavour: Flavour, into: Option<&PathBuf>) -> Option<Go> {
+pub fn show(ui: &mut Ui, radios: &mut Radios, p: &Palette, flavour: Flavour, into: Option<&PathBuf>) -> Option<Go> {
     let mut go = None;
     Panel::right("fall-side").exact_size(292.0).resizable(false).frame(egui::Frame::new().fill(p.mantle).inner_margin(Margin::same(16))).show(ui, |ui| {
-        go = receiver::side(ui, radio, sight, p, into, true);
+        go = receiver::side(ui, radios, p, into, true);
     });
     let mut tune = None;
     CentralPanel::default().frame(egui::Frame::new().fill(p.base)).show(ui, |ui| {
         ui.spacing_mut().item_spacing.y = 0.0;
+        // Of several radios the one in front is shown.
+        if radios.several() {
+            egui::Frame::new().inner_margin(Margin { left: 16, right: 16, top: 10, bottom: 0 }).show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| receiver::tabs(ui, radios, p));
+            });
+        }
+        let Unit { radio, sight, .. } = radios.front_mut();
         let s = radio.shared();
         let on = s.state == State::On;
         let passed = f64::from(ui.input(|i| i.stable_dt).min(0.2));
@@ -72,6 +80,7 @@ pub fn show(ui: &mut Ui, radio: &mut Radio, sight: &mut Sight, p: &Palette, flav
         }
     });
     if let Some(hz) = tune {
+        let radio = &mut radios.front_mut().radio;
         radio.tuning.frequency = hz;
         radio.tuned();
     }

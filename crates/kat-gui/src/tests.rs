@@ -57,11 +57,11 @@ fn pretended() -> kat_radio::devices::Discovery {
 fn start_sending(file: PathBuf, dir: Option<PathBuf>, speed: f64) -> (Harness<'static, App>, std::sync::mpsc::Receiver<crate::radio::Message>) {
     let (sink, sent) = std::sync::mpsc::channel();
     let radio = How { discover: pretended, sink: Some(sink), speed, ..How::default() };
-    (start_with(Start { files: vec![file], recordings: dir.as_ref().map(|d| d.join("recordings")), dir, radio }), sent)
+    (start_with(Start { files: vec![file], recordings: dir.as_ref().map(|d| d.join("recordings")), dir, radio, keys: None }), sent)
 }
 
 fn start(files: Vec<PathBuf>, dir: Option<PathBuf>) -> Harness<'static, App> {
-    start_with(Start { files, recordings: dir.as_ref().map(|d| d.join("recordings")), dir, radio: How { discover: no_radio, ..How::default() } })
+    start_with(Start { files, recordings: dir.as_ref().map(|d| d.join("recordings")), dir, keys: None, radio: How { discover: no_radio, ..How::default() } })
 }
 
 fn start_with(start: Start) -> Harness<'static, App> {
@@ -202,7 +202,7 @@ fn a_file_that_does_not_open_says_why() {
     std::fs::remove_dir_all(&dir).unwrap();
     assert!(h.state().docs.is_empty());
     assert!(h.query_by_label_contains("broken.sub did not open.").is_some());
-    assert!(h.query_by_label_contains("picture.png did not open. Only Flipper .sub files and IQ recordings").is_some());
+    assert!(h.query_by_label_contains("picture.png did not open. Only Flipper .sub files, KAT's .fob files and IQ recordings").is_some());
     h.get_all_by_label("Dismiss").next().unwrap().click();
     h.run_steps(3);
     assert_eq!(h.get_all_by_label("Dismiss").count(), 1);
@@ -465,7 +465,7 @@ fn a_folder_of_recordings_is_imported() {
 fn a_remote_the_radio_hears_gets_a_name() {
     let dir = temp("heard");
     let _ = std::fs::remove_dir_all(&dir);
-    let radio = How { play: Some(played(&dir, 3)), speed: f64::INFINITY, discover: no_radio, ..How::default() };
+    let radio = How { play: vec![played(&dir, 3)], speed: f64::INFINITY, discover: no_radio, ..How::default() };
     let mut h = start_with(Start { dir: Some(dir.join("data")), recordings: Some(dir.join("recordings")), radio, ..Start::default() });
     listen(&mut h);
     click(&mut h, "Remotes");
@@ -536,7 +536,7 @@ fn shots_of_a_change() {
     h.run_steps(5);
     shot(&mut h, "edit-mocha");
     click(&mut h, "Send now");
-    until(&mut h, "still sending", &|a| a.radio.shared().sending.is_none());
+    until(&mut h, "still sending", &|a| a.radio().shared().sending.is_none());
     click(&mut h, "Latte");
     shot(&mut h, "edit-latte");
     click(&mut h, "Set by hand");
@@ -551,6 +551,235 @@ fn shots_of_a_change() {
         h.run_steps(10);
         shot(&mut h, name);
     }
+}
+
+/// A press is saved to a file of its own with the car it is of, opened again, and the car is known on Remotes, with the
+/// weaknesses that were published of it.
+#[test]
+fn a_press_is_saved_as_a_file_of_its_own() {
+    let dir = temp("keep");
+    let mut h = start(vec![made(&dir, 3)], Some(dir.join("data")));
+    click(&mut h, "Save press");
+    assert!(h.query_by_label_contains("Save this press of").is_some());
+    for (field, text) in [("Year", "2018"), ("Make", "Honda"), ("Model", "Civic")] {
+        h.get_by_label(field).focus();
+        h.run_steps(2);
+        h.get_by_label(field).type_text(text);
+        h.run_steps(2);
+    }
+    click(&mut h, "Save");
+    assert!(h.state().keeping.is_none());
+    let files = || std::fs::read_dir(dir.join("data/recordings")).map(|d| d.flatten().map(|f| f.path()).collect::<Vec<_>>()).unwrap_or_default();
+    let fob = files().pop().expect("no file");
+    assert_eq!(fob.file_name().unwrap(), "2018_Honda_Civic_CAME.fob");
+    assert!(told(&h, "Saved to").contains("2018_Honda_Civic_CAME.fob"));
+    // The remote was not kept, and is not now: nothing is kept unasked.
+    assert!(!h.state().library.is_kept(&h.state().library.remotes[0].key()));
+
+    h.state_mut().open(std::slice::from_ref(&fob));
+    settle(&mut h);
+    let doc = &h.state().docs[1];
+    assert_eq!((doc.rec.presses.len(), doc.rec.about.as_ref().and_then(|a| a.year)), (1, Some(2018)));
+    assert_eq!(doc.rec.press_frame(0).unwrap().signal, h.state().docs[0].rec.press_frame(0).unwrap().signal);
+    assert!(h.query_by_label("2018 Honda Civic").is_some(), "Capture says of which car it is");
+    click(&mut h, "Remotes");
+    let of_fob = h.state().library.remotes.iter().find(|r| !r.car.is_empty()).unwrap().key();
+    h.state_mut().desk.choose(of_fob, None);
+    h.run_steps(3);
+    assert!(h.query_by_label("CVE-2022-27254").is_some() && h.query_by_label("CVE-2019-20626").is_some());
+
+    // For a Flipper: the pulses, or the frame alone. The name can be typed, and no file is written over.
+    h.state_mut().screen = Screen::Capture;
+    h.state_mut().active = 0;
+    h.run_steps(2);
+    for (format, name) in [("Flipper RAW", "mine"), ("Flipper key", "mine")] {
+        click(&mut h, "Save press");
+        click(&mut h, format);
+        assert!(h.query_by_label("Year").is_none(), "a .sub says nothing of the car");
+        h.get_by_label("File name").focus();
+        h.run_steps(2);
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        h.get_by_label("File name").type_text(name);
+        h.run_steps(2);
+        click(&mut h, "Save");
+    }
+    let mut names: Vec<String> = files().iter().map(|f| f.file_name().unwrap().to_string_lossy().into_owned()).collect();
+    names.sort();
+    assert_eq!(&names[1..], ["mine.sub", "mine_2.sub"]);
+    let kinds: Vec<bool> = ["mine.sub", "mine_2.sub"].iter().map(|n| kat_core::recording::open(&dir.join("data/recordings").join(n)).unwrap().kind == kat_core::recording::Kind::Key).collect();
+    assert_eq!(kinds, [false, true]);
+    // Escape closes it.
+    click(&mut h, "Save press");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert!(h.state().keeping.is_none() && files().len() == 3);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A press that was just heard is saved with its raw samples and the time it was heard at.
+#[test]
+fn a_press_that_was_just_heard_is_saved_whole() {
+    let dir = temp("whole");
+    let radio = How { play: vec![played(&dir, 3)], speed: f64::INFINITY, discover: no_radio, ..How::default() };
+    let mut h = start_with(Start { dir: Some(dir.join("data")), recordings: Some(dir.join("recordings")), radio, ..Start::default() });
+    listen(&mut h);
+    click(&mut h, "Capture");
+    settle(&mut h);
+    click(&mut h, "Save press");
+    click(&mut h, "Save");
+    let file = std::fs::read_dir(dir.join("recordings")).unwrap().flatten().next().expect("no file").path();
+    let c = kat_core::export::fob::import_fob(&file, 0).unwrap();
+    let at = h.state().docs[0].rec.presses[h.state().docs[0].press().unwrap()].start_us;
+    assert_eq!(c.timestamp, h.state().radio().shared().air.time_of(at).to_utc());
+    let iq = c.iq.expect("its raw samples are missing");
+    assert!(iq.format == "cs8" && iq.sample_rate == 250_000 && iq.samples.len() > 20_000, "{} bytes", iq.samples.len());
+    // From an IQ file as well.
+    h.state_mut().open(&[dir.join("fob_433920000Hz_250000sps.cs8")]);
+    settle(&mut h);
+    click(&mut h, "Save press");
+    click(&mut h, "Save");
+    let saved: Vec<PathBuf> = std::fs::read_dir(dir.join("recordings")).unwrap().flatten().map(|f| f.path()).filter(|p| *p != file).collect();
+    assert!(kat_core::export::fob::import_fob(&saved[0], 0).unwrap().iq.is_some_and(|iq| iq.samples.len() > 20_000));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// From a frame to what KAT knows of its protocol, to another protocol, and to the remotes that use it.
+#[test]
+fn protocols_are_looked_up() {
+    let dir = temp("protocols");
+    let mut h = start(vec![made(&dir, 2)], None);
+    std::fs::remove_dir_all(&dir).unwrap();
+    let name = h.state().docs[0].rec.press_frame(0).unwrap().protocol.clone();
+    click(&mut h, &format!("About the protocol {name}"));
+    assert_eq!(h.state().screen, Screen::Protocols);
+    assert!(h.query_by_label("None that KAT knows").is_some(), "CAME has no checksum");
+    let remote = h.state().library.remotes[0].title().to_string();
+    click(&mut h, &format!("Show the remote {remote}"));
+    assert_eq!(h.state().screen, Screen::Remotes);
+    click(&mut h, "Protocols");
+    h.get_by_label("Find a protocol").focus();
+    h.run_steps(2);
+    h.get_by_label("Find a protocol").type_text("mazda v2");
+    h.run_steps(3);
+    click(&mut h, "Mazda V2, Mazda");
+    assert!(h.query_by_label("KAT checks it").is_some() && h.query_by_label("315, 433.92 MHz").is_some());
+    assert!(h.query_by_label("CVE-2022-36945").is_some());
+    click(&mut h, "Others");
+    assert!(h.query_by_label("No protocol is called so").is_some());
+}
+
+/// The key files, in a folder made here: the program itself is not given any in the tests, which share one set of keys.
+#[test]
+fn key_files_are_listed_and_a_key_is_added() {
+    let dir = temp("keys");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("jlr_keys"), "00112233445566778899AABBCCDDEEFF:The Jaguar\nnonsense\n").unwrap();
+    let mut h = start(vec![], None);
+    click(&mut h, "Settings");
+    assert!(h.query_by_label("KAT-GUI was started without a folder for keys.").is_some());
+    h.state_mut().keys = crate::settings::Desk::new(Some(dir.clone()));
+    h.run_steps(3);
+    assert!(h.query_by_label_contains("The files have changed").is_none());
+    h.get_by_label("Jaguar and Land Rover car keys, jlr_keys, 1 key, 1 line is wrong").click();
+    h.run_steps(3);
+    assert!(h.query_by_label("The Jaguar").is_some() && h.query_by_label("Line 2 cannot be read.").is_some());
+    // Nothing on the screen shows a key.
+    assert!(h.query_by_label_contains("00112233").is_none());
+    for (line, told) in [("12", "This is not a line for jlr_keys"), ("FFEEDDCCBBAA99887766554433221100:Another", "It is in jlr_keys now.")] {
+        h.get_by_label("Add a line").focus();
+        h.run_steps(2);
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        h.get_by_label("Add a line").type_text(line);
+        h.run_steps(3);
+        h.get_by_label("Add it").click();
+        h.run_steps(3);
+        assert!(h.query_by_label_contains(told).is_some(), "{told}");
+    }
+    assert!(h.query_by_label("Another").is_some() && h.query_by_label_contains("The files have changed").is_some());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Pictures of the screens these tests are about, into `KAT_GUI_SHOTS`.
+#[test]
+#[ignore = "draws pictures into KAT_GUI_SHOTS"]
+fn shots_of_what_kat_knows() {
+    let Some(file) = library("honda/2019_honda_civic_ex_lock_x3_unlock_x2.sub") else { return };
+    let mut h = start(vec![file], Some(temp("knows")));
+    for flavour in ["mocha", "latte"] {
+        h.state_mut().screen = Screen::Capture;
+        h.run_steps(5);
+        click(&mut h, "Save press");
+        shot(&mut h, &format!("keep-{flavour}"));
+        h.key_press(egui::Key::Escape);
+        h.run_steps(3);
+        let library = &mut h.state_mut().library;
+        library.edit(0, |r| {
+            r.name = "2019 Honda Civic EX".into();
+            r.car = crate::library::Car { year: "2019".into(), make: "Honda".into(), model: "Civic".into(), region: "NA".into() };
+        });
+        click(&mut h, "Remotes");
+        shot(&mut h, &format!("car-{flavour}"));
+        click(&mut h, "Protocols");
+        for (name, stem) in [("Honda V5", "protocol"), ("Security+ 2.0", "protocol-gate")] {
+            h.state_mut().shelf.choose(name);
+            shot(&mut h, &format!("{stem}-{flavour}"));
+        }
+        click(&mut h, "Settings");
+        shot(&mut h, &format!("settings-none-{flavour}"));
+        if flavour == "mocha" {
+            let ctx = h.ctx.clone();
+            h.state_mut().set_flavour(&ctx, crate::theme::Flavour::Latte);
+        }
+    }
+    h.set_size(egui::vec2(960.0, 620.0));
+    for (screen, name) in [(Screen::Protocols, "small-protocols"), (Screen::Settings, "small-settings"), (Screen::Remotes, "small-car")] {
+        h.state_mut().screen = screen;
+        shot(&mut h, name);
+    }
+    h.state_mut().screen = Screen::Capture;
+    h.run_steps(2);
+    click(&mut h, "Save press");
+    shot(&mut h, "small-keep");
+    // The key files with something in them, made up.
+    let dir = temp("knows-keys");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("keeloq_mfcodes_user"), "0011223344556677:1:Somebody\n8899AABBCCDDEEFF:6:BF_1234567\n").unwrap();
+    std::fs::write(dir.join("jlr_keys"), "00112233445566778899AABBCCDDEEFF:The Jaguar\nnonsense\n").unwrap();
+    std::fs::write(dir.join("hitag2_keys.txt"), "12345678 001122334455 3 -\n").unwrap();
+    let mut h = start(vec![], None);
+    click(&mut h, "Settings");
+    h.state_mut().keys = crate::settings::Desk::new(Some(dir.clone()));
+    h.run_steps(3);
+    h.get_by_label("KeeLoq keys of manufacturers, keeloq_mfcodes_user, 2 keys").click();
+    shot(&mut h, "settings-mocha");
+    click(&mut h, "Latte");
+    h.get_by_label("Jaguar and Land Rover car keys, jlr_keys, 1 key, 1 line is wrong").click();
+    shot(&mut h, "settings-latte");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// `KAT_GUI_SHOTS=<folder> KAT_GUI_IQ=<recording>:<recording>`: Live and Waterfall with as many radios.
+#[test]
+#[ignore = "draws pictures into KAT_GUI_SHOTS"]
+fn shots_of_several_radios() {
+    let Some(all) = std::env::var_os("KAT_GUI_IQ") else { return };
+    let play: Vec<PathBuf> = std::env::split_paths(&all).collect();
+    let many = play.len();
+    let radio = How { play, speed: f64::INFINITY, discover: no_radio, ..How::default() };
+    let mut h = start_with(Start { radio, ..Start::default() });
+    until(&mut h, "they are still playing", &|a| a.radios.all.iter().all(|u| u.state() == State::Off && u.radio.shared().air.now_us > 0));
+    for flavour in ["mocha", "latte"] {
+        shot(&mut h, &format!("radios-{many}-{flavour}"));
+        h.state_mut().screen = Screen::Waterfall;
+        shot(&mut h, &format!("radios-{many}-waterfall-{flavour}"));
+        h.state_mut().screen = Screen::Live;
+        h.run_steps(2);
+        if flavour == "mocha" {
+            click(&mut h, "Latte");
+        }
+    }
+    h.set_size(egui::vec2(960.0, 620.0));
+    shot(&mut h, &format!("small-radios-{many}"));
 }
 
 /// `KAT_OPEN=<folder>`: import every recording in it, and time the Remotes screen with all of them.
@@ -621,7 +850,7 @@ fn until(h: &mut Harness<'static, App>, what: &str, done: &dyn Fn(&App) -> bool)
 
 /// Listen to a played recording, which starts by itself, to its end.
 fn listen(h: &mut Harness<'static, App>) {
-    until(h, "still playing", &|a| a.radio.shared().state == State::Off && a.radio.shared().air.now_us > 0);
+    until(h, "still playing", &|a| a.radio().shared().state == State::Off && a.radio().shared().air.now_us > 0);
 }
 
 /// Save a picture of the window into `KAT_GUI_SHOTS`.
@@ -641,12 +870,12 @@ fn shot(h: &mut Harness<'static, App>, name: &str) {
 fn a_real_radio_sends() {
     let dir = temp("sends");
     let mut h = start_with(Start { files: vec![checked(&dir)], ..Start::default() });
-    h.state_mut().radio.find();
-    until(&mut h, "no radio found", &|a| a.radio.shared().found.is_some() && !a.radio.shared().looking);
-    let radio = h.state().radio.choice();
+    h.state_mut().radio_mut().find();
+    until(&mut h, "no radio found", &|a| a.radio().shared().found.is_some() && !a.radio().shared().looking);
+    let radio = h.state().radio().choice();
     println!("found {:?}", radio.as_ref().map(|c| c.name()));
     assert!(radio.is_some_and(|c| c.kind() == Some(kat_radio::devices::RadioKind::HackRf)));
-    h.state_mut().radio.tuning.power = crate::radio::Power { vga: 0, amp: false };
+    h.state_mut().radio_mut().tuning.power = crate::radio::Power { vga: 0, amp: false };
     click(&mut h, "Edit");
     h.run_steps(3);
     let set = |h: &mut Harness<'static, App>, times: u32| {
@@ -654,16 +883,16 @@ fn a_real_radio_sends() {
         (a.frequency, a.times, a.pause_ms) = ("915".into(), times, 100);
         h.run_steps(3);
     };
-    let rows = |h: &Harness<'static, App>| h.state().radio.shared().air.rows.as_ref().map_or(0, |r| r.count);
+    let rows = |h: &Harness<'static, App>| h.state().radio().shared().air.rows.as_ref().map_or(0, |r| r.count);
     let send = |h: &mut Harness<'static, App>, stop_after: Option<f32>| {
         let began = Instant::now();
         click(h, "Send now");
         if let Some(share) = stop_after {
-            until(h, "it is not on the air", &|a| a.radio.shared().sending.as_ref().is_none_or(|s| s.0.share() > share));
+            until(h, "it is not on the air", &|a| a.radio().shared().sending.as_ref().is_none_or(|s| s.0.share() > share));
             click(h, "Stop sending");
         }
-        until(h, "it is still being sent", &|a| a.radio.shared().sending.is_none());
-        let s = h.state().radio.shared();
+        until(h, "it is still being sent", &|a| a.radio().shared().sending.is_none());
+        let s = h.state().radio().shared();
         println!("{:?} in all; {:?}; trouble {:?}", began.elapsed(), s.sent.last().map(|s| (s.end_us - s.start_us, s.stopped, s.frequency)), s.trouble);
         assert!(s.trouble.is_empty());
         drop(s);
@@ -672,27 +901,27 @@ fn a_real_radio_sends() {
     // The radio is off: it is opened for this, and closed.
     set(&mut h, 1);
     send(&mut h, None);
-    assert_eq!(h.state().radio.shared().state, State::Off);
+    assert_eq!(h.state().radio().shared().state, State::Off);
     // It listens, sends, and listens again.
-    h.state_mut().radio.toggle();
-    until(&mut h, "it did not start", &|a| a.radio.shared().state == State::On && a.radio.shared().air.rows.as_ref().is_some_and(|r| r.count > 60));
+    h.state_mut().radio_mut().toggle();
+    until(&mut h, "it did not start", &|a| a.radio().shared().state == State::On && a.radio().shared().air.rows.as_ref().is_some_and(|r| r.count > 60));
     send(&mut h, None);
     let (before, since) = (rows(&h), Instant::now());
-    until(&mut h, "it does not listen any more", &|a| a.radio.shared().air.rows.as_ref().is_some_and(|r| r.count > before + 60));
+    until(&mut h, "it does not listen any more", &|a| a.radio().shared().air.rows.as_ref().is_some_and(|r| r.count > before + 60));
     println!("60 rows of spectrum {:?} after that", since.elapsed());
     set(&mut h, 20);
     send(&mut h, Some(0.005));
-    assert!(h.state().radio.shared().sent.last().unwrap().stopped);
+    assert!(h.state().radio().shared().sent.last().unwrap().stopped);
     let before = rows(&h);
-    until(&mut h, "it does not listen any more", &|a| a.radio.shared().air.rows.as_ref().is_some_and(|r| r.count > before + 60));
+    until(&mut h, "it does not listen any more", &|a| a.radio().shared().air.rows.as_ref().is_some_and(|r| r.count > before + 60));
     {
-        let s = h.state().radio.shared();
+        let s = h.state().radio().shared();
         let heard: Vec<_> = s.air.rows.as_ref().unwrap().kept().map(|n| *s.air.rows.as_ref().unwrap().row(n).0).collect();
         assert!(heard.windows(2).all(|w| w[0].end_us <= w[1].start_us + 3), "time went back");
         assert!(s.sent[1..].iter().all(|x| heard.iter().all(|r| r.end_us <= x.start_us + 20_000 || r.start_us + 20_000 >= x.end_us)), "it heard while it sent");
     }
-    h.state_mut().radio.toggle();
-    until(&mut h, "it did not stop", &|a| a.radio.shared().state == State::Off);
+    h.state_mut().radio_mut().toggle();
+    until(&mut h, "it did not stop", &|a| a.radio().shared().state == State::Off);
     drop(h);
     std::fs::remove_dir_all(&dir).unwrap();
 }
@@ -704,19 +933,19 @@ fn a_real_radio_sends() {
 fn a_real_radio() {
     let dir = temp("radio");
     let mut h = start_with(Start { recordings: Some(dir.clone()), ..Start::default() });
-    until(&mut h, "no radio found", &|a| a.radio.shared().found.is_some() && !a.radio.shared().looking);
-    println!("found {:?}", h.state().radio.choice().map(|c| c.name()));
+    until(&mut h, "no radio found", &|a| a.radio().shared().found.is_some() && !a.radio().shared().looking);
+    println!("found {:?}", h.state().radio().choice().map(|c| c.name()));
     click(&mut h, "Start");
-    until(&mut h, "it did not start", &|a| a.radio.shared().state == State::On && a.radio.shared().air.now_us > 0);
+    until(&mut h, "it did not start", &|a| a.radio().shared().state == State::On && a.radio().shared().air.now_us > 0);
     let listen = |h: &mut Harness<'static, App>, seconds: u64| {
-        let (from, since, mut slowest) = (h.state().radio.shared().air.now_us, Instant::now(), Duration::ZERO);
+        let (from, since, mut slowest) = (h.state().radio().shared().air.now_us, Instant::now(), Duration::ZERO);
         while since.elapsed() < Duration::from_secs(seconds) {
             let began = Instant::now();
             h.step();
             slowest = slowest.max(began.elapsed());
             std::thread::sleep(Duration::from_millis(15));
         }
-        let s = h.state().radio.shared();
+        let s = h.state().radio().shared();
         let rows = s.air.rows.as_ref().unwrap();
         let heard = (s.air.now_us - from) as f64 / since.elapsed().as_micros() as f64;
         let cut = rows.row(rows.count - 1).0.clipped;
@@ -728,13 +957,13 @@ fn a_real_radio() {
     listen(&mut h, 4);
     shot(&mut h, "radio-live");
     click(&mut h, "868.350");
-    until(&mut h, "it did not retune", &|a| a.radio.shared().air.tuned_hz == Some(868_350_000));
+    until(&mut h, "it did not retune", &|a| a.radio().shared().air.tuned_hz == Some(868_350_000));
     listen(&mut h, 2);
     click(&mut h, "Waterfall");
     click(&mut h, "433.920");
-    until(&mut h, "it did not retune", &|a| a.radio.shared().air.tuned_hz == Some(433_920_000));
+    until(&mut h, "it did not retune", &|a| a.radio().shared().air.tuned_hz == Some(433_920_000));
     click(&mut h, "Record IQ");
-    until(&mut h, "it did not record", &|a| a.radio.shared().recording.as_ref().is_some_and(|r| r.bytes > 0));
+    until(&mut h, "it did not record", &|a| a.radio().shared().recording.as_ref().is_some_and(|r| r.bytes > 0));
     listen(&mut h, 3);
     shot(&mut h, "radio-waterfall");
     h.query_by_label_contains("Stop, ").unwrap().click();
@@ -746,11 +975,52 @@ fn a_real_radio() {
     settle(&mut h);
     shot(&mut h, "radio-session");
     click(&mut h, "Stop");
-    until(&mut h, "it did not stop", &|a| a.radio.shared().state == State::Off);
+    until(&mut h, "it did not stop", &|a| a.radio().shared().state == State::Off);
     {
-        let s = h.state().radio.shared();
+        let s = h.state().radio().shared();
         println!("{} bursts, {} presses, trouble {:?}", s.air.live.recording().bursts.len(), s.air.live.recording().presses.len(), s.trouble);
     }
+    drop(h);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// With a HackRF plugged in: it goes on listening without a gap while another radio is looked for, while a recording is played
+/// beside it as a second radio, and when that is taken away; a second one cannot have it. It only listens.
+#[test]
+#[ignore]
+fn a_real_radio_beside_another() {
+    let dir = temp("beside");
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut h = start_with(Start { recordings: Some(dir.clone()), ..Start::default() });
+    until(&mut h, "no radio found", &|a| a.radio().choice().is_some() && !a.radio().shared().looking);
+    click(&mut h, "Start");
+    until(&mut h, "it did not start", &|a| a.radio().shared().state == State::On && a.radio().shared().air.now_us > 0);
+    let from = h.state().radio().shared().air.now_us;
+    let run = |h: &mut Harness<'static, App>, ms: u64| {
+        let since = Instant::now();
+        while since.elapsed() < Duration::from_millis(ms) {
+            h.step();
+            std::thread::sleep(Duration::from_millis(15));
+        }
+    };
+    run(&mut h, 1_000);
+    for _ in 0..3 {
+        click(&mut h, "Add radio");
+        until(&mut h, "still looking", &|a| a.radios.all.iter().all(|u| !u.radio.shared().looking));
+        // There is no other: it cannot be had twice.
+        h.state_mut().radios.toggle(false);
+        run(&mut h, 400);
+        println!("{:?}", h.state().told());
+        click(&mut h, "Remove");
+        run(&mut h, 400);
+    }
+    let s = h.state().radios.all[0].radio.shared();
+    assert!(!h.state().radios.several() && s.state == State::On && s.trouble.is_empty());
+    let rows = s.air.rows.as_ref().unwrap();
+    let at: Vec<_> = rows.kept().map(|n| *rows.row(n).0).filter(|r| r.start_us >= from).collect();
+    println!("{} rows over {:.2} s", at.len(), (at[at.len() - 1].end_us - at[0].start_us) as f64 / 1e6);
+    assert!(at.windows(2).all(|w| w[0].end_us.abs_diff(w[1].start_us) < 3), "a gap");
+    drop(s);
     drop(h);
     std::fs::remove_dir_all(&dir).unwrap();
 }
@@ -762,15 +1032,15 @@ fn a_real_radio() {
 fn a_real_radio_in_hard_use() {
     let mut h = start_with(Start::default());
     let trouble = |h: &Harness<'static, App>| h.state().told();
-    let on = |a: &App| a.radio.shared().state == State::On;
-    let off = |a: &App| a.radio.shared().state == State::Off;
-    until(&mut h, "no radio found", &|a| a.radio.shared().found.is_some() && !a.radio.shared().looking);
+    let on = |a: &App| a.radio().shared().state == State::On;
+    let off = |a: &App| a.radio().shared().state == State::Off;
+    until(&mut h, "no radio found", &|a| a.radio().shared().found.is_some() && !a.radio().shared().looking);
     let mut waits = Vec::new();
     for _ in 0..8 {
-        let before = h.state().radio.shared().air.now_us;
+        let before = h.state().radio().shared().air.now_us;
         let since = Instant::now();
         click(&mut h, "Start");
-        until(&mut h, "it did not start", &|a| on(a) && a.radio.shared().air.now_us > before);
+        until(&mut h, "it did not start", &|a| on(a) && a.radio().shared().air.now_us > before);
         waits.push(since.elapsed().as_millis());
         click(&mut h, "Stop");
         until(&mut h, "it did not stop", &off);
@@ -789,19 +1059,19 @@ fn a_real_radio_in_hard_use() {
     let mut f = 300_000_000;
     for _ in 0..60 {
         f = 300_000_000 + (f - 300_000_000 + 217_310_000) % 628_000_000;
-        h.state_mut().radio.tuning.frequency = f;
-        h.state().radio.tuned();
+        h.state_mut().radio_mut().tuning.frequency = f;
+        h.state().radio().tuned();
         run(&mut h, 40);
     }
-    until(&mut h, "it did not follow", &|a| a.radio.shared().air.tuned_hz == Some(f));
+    until(&mut h, "it did not follow", &|a| a.radio().shared().air.tuned_hz == Some(f));
     println!("60 frequencies in haste, at {f} Hz now, {:?}", trouble(&h));
-    h.state_mut().radio.tuning.frequency = 433_920_000;
+    h.state_mut().radio_mut().tuning.frequency = 433_920_000;
     for (lna, vga, amp) in [(0, 0, false), (0, 20, false), (24, 20, false), (40, 20, false), (40, 40, false), (40, 62, false), (24, 20, true), (24, 20, false)] {
-        let t = &mut h.state_mut().radio.tuning;
+        let t = &mut h.state_mut().radio_mut().tuning;
         (t.lna, t.vga, t.amp) = (lna, vga, amp);
-        h.state().radio.tuned();
+        h.state().radio().tuned();
         run(&mut h, 900);
-        let s = h.state().radio.shared();
+        let s = h.state().radio().shared();
         let rows = s.air.rows.as_ref().unwrap();
         println!("LNA {lna}, VGA {vga}, amplifier {amp}: noise {:.1} dB, cut off {:.4}", rows.quiet_db(), rows.row(rows.count - 1).0.clipped);
     }
@@ -812,9 +1082,9 @@ fn a_real_radio_in_hard_use() {
         until(&mut h, "it did not notice", &off);
         println!("lost: {:?}", trouble(&h));
         std::thread::sleep(Duration::from_secs(2));
-        h.state().radio.find();
-        until(&mut h, "it was not found again", &|a| !a.radio.shared().looking);
-        println!("found {:?}", h.state().radio.choice().map(|c| c.kind()));
+        h.state().radio().find();
+        until(&mut h, "it was not found again", &|a| !a.radio().shared().looking);
+        println!("found {:?}", h.state().radio().choice().map(|c| c.kind()));
     } else {
         click(&mut h, "Stop");
         until(&mut h, "it did not stop", &off);
@@ -829,8 +1099,8 @@ fn a_real_radio_in_hard_use() {
     other.wait().unwrap();
     std::thread::sleep(Duration::from_millis(500));
     click(&mut h, "Start");
-    let before = h.state().radio.shared().air.now_us;
-    until(&mut h, "it did not start again", &|a| on(a) && a.radio.shared().air.now_us > before + 300_000);
+    let before = h.state().radio().shared().air.now_us;
+    until(&mut h, "it did not start again", &|a| on(a) && a.radio().shared().air.now_us > before + 300_000);
     click(&mut h, "Stop");
     until(&mut h, "it did not stop", &off);
     println!("works again, {:?}", trouble(&h));
@@ -843,10 +1113,10 @@ fn a_real_radio_for_long() {
     let seconds: u64 = std::env::var("KAT_SECONDS").ok().and_then(|s| s.parse().ok()).unwrap_or(60);
     let memory = || std::fs::read_to_string("/proc/self/status").ok().and_then(|s| s.lines().find(|l| l.starts_with("VmRSS")).map(str::to_string)).unwrap_or_default();
     let mut h = start_with(Start::default());
-    until(&mut h, "no radio found", &|a| a.radio.shared().found.is_some() && !a.radio.shared().looking);
+    until(&mut h, "no radio found", &|a| a.radio().shared().found.is_some() && !a.radio().shared().looking);
     click(&mut h, "Start");
-    until(&mut h, "it did not start", &|a| a.radio.shared().state == State::On && a.radio.shared().air.now_us > 0);
-    let (from, since) = (h.state().radio.shared().air.now_us, Instant::now());
+    until(&mut h, "it did not start", &|a| a.radio().shared().state == State::On && a.radio().shared().air.now_us > 0);
+    let (from, since) = (h.state().radio().shared().air.now_us, Instant::now());
     let (mut seen, mut last_end, mut gaps, mut steps) = (0u64, None::<u64>, 0, 0u64);
     for part in 0.. {
         while since.elapsed().as_secs() < ((part + 1) * 30).min(seconds) {
@@ -857,7 +1127,7 @@ fn a_real_radio_for_long() {
                 h.render().unwrap();
             }
             std::thread::sleep(Duration::from_millis(15));
-            let s = h.state().radio.shared();
+            let s = h.state().radio().shared();
             let rows = s.air.rows.as_ref().unwrap();
             for n in seen.max(rows.kept().start)..rows.count {
                 let r = rows.row(n).0;
@@ -866,7 +1136,7 @@ fn a_real_radio_for_long() {
             }
             seen = rows.count;
         }
-        let s = h.state().radio.shared();
+        let s = h.state().radio().shared();
         let (heard, rec) = (s.air.now_us - from, s.air.live.recording());
         println!("after {:.0} s: {:.4} s heard in a second, {gaps} gaps, {} bursts, {} presses, {}, {:?}", since.elapsed().as_secs_f64(), heard as f64 / since.elapsed().as_micros() as f64, rec.bursts.len(), rec.presses.len(), memory(), s.trouble);
         if since.elapsed().as_secs() >= seconds {
@@ -879,13 +1149,13 @@ fn a_real_radio_for_long() {
 fn what_a_radio_hears_is_shown_and_can_be_looked_at() {
     let dir = temp("live");
     let play = played(&dir, 3);
-    let radio = How { play: Some(play), speed: f64::INFINITY, discover: no_radio, ..How::default() };
+    let radio = How { play: vec![play], speed: f64::INFINITY, discover: no_radio, ..How::default() };
     let mut h = start_with(Start { dir: Some(dir.join("data")), recordings: Some(dir.join("recordings")), radio, ..Start::default() });
     assert_eq!(h.state().screen, Screen::Live, "without a file it starts with the radio");
     listen(&mut h);
-    assert_eq!(h.state().radio.wanted, "", "the radio to use next time is still the last real one");
+    assert_eq!(h.state().radio().wanted, "", "the radio to use next time is still the last real one");
     {
-        let s = h.state().radio.shared();
+        let s = h.state().radio().shared();
         let rec = s.air.live.recording();
         assert!(s.trouble.is_empty() && rec.presses.len() == 3, "{} presses", rec.presses.len());
         assert!(rec.bursts.iter().filter(|b| b.frame.is_some()).all(|b| b.carrier_hz.unwrap().abs_diff(433_960_000) < 2_000));
@@ -916,7 +1186,7 @@ fn what_a_radio_hears_is_shown_and_can_be_looked_at() {
     }
     // A press in its remote's lane, then from close up in Capture.
     click(&mut h, "Go to press 2: CAME");
-    assert_eq!(h.state().sight.chosen, Some(1));
+    assert_eq!(h.state().radios.front().sight.chosen, Some(1));
     let chip = h.get_by_label("Go to press 3: CAME").rect();
     double_click(&mut h, chip.left_center() + egui::vec2(8.0, 0.0));
     assert_eq!(h.state().screen, Screen::Capture);
@@ -934,9 +1204,9 @@ fn what_a_radio_hears_is_shown_and_can_be_looked_at() {
     // The same presses in the waterfall, and in the list beside it.
     click(&mut h, "Waterfall");
     click(&mut h, "Go to press 1: CAME");
-    assert_eq!(h.state().sight.chosen, Some(0));
+    assert_eq!(h.state().radios.front().sight.chosen, Some(0));
     click(&mut h, "Press 2, CAME");
-    assert_eq!(h.state().sight.chosen, Some(1));
+    assert_eq!(h.state().radios.front().sight.chosen, Some(1));
     let docs = h.state().docs.len();
     click(&mut h, "Open in Session");
     assert!(h.state().screen == Screen::Session && h.state().docs.len() == docs + 1 && h.state().docs[docs].is_live());
@@ -947,7 +1217,7 @@ fn what_a_radio_hears_is_shown_and_can_be_looked_at() {
     assert_eq!(h.state().docs[docs].press(), Some(0));
     click(&mut h, "Waterfall");
     click(&mut h, "125 kHz");
-    assert_eq!(h.state().sight.zoom, 2.0);
+    assert_eq!(h.state().radios.front().sight.zoom, 2.0);
     // With no tab open, the other screens show what was heard.
     while !h.state().docs.is_empty() {
         let name = h.state().docs[0].rec.name.clone();
@@ -958,19 +1228,155 @@ fn what_a_radio_hears_is_shown_and_can_be_looked_at() {
     assert!(h.state().docs.len() == 1 && h.state().docs[0].is_live());
     click(&mut h, "Live");
     click(&mut h, "Clear");
-    assert!(h.state().radio.shared().air.live.recording().presses.is_empty() && h.query_by_label("Nothing heard yet").is_some());
+    assert!(h.state().radio().shared().air.live.recording().presses.is_empty() && h.query_by_label("Nothing heard yet").is_some());
     drop(h);
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
 /// A Flipper gives pulses only.
+/// Two radios at once, each played a recording of its own: what they hear is kept apart, and looked at one by one.
+#[test]
+fn several_radios_listen_at_once() {
+    let dir = temp("several");
+    let first = played(&dir, 3);
+    let second = dir.join("fob_315000000Hz_250000sps.cs8");
+    std::fs::rename(played(&dir.join("other"), 2), &second).unwrap();
+    let radio = How { play: vec![first, second], speed: f64::INFINITY, discover: no_radio, ..How::default() };
+    let mut h = start_with(Start { dir: Some(dir.join("data")), recordings: Some(dir.join("recordings")), radio, ..Start::default() });
+    let heard = |a: &App| a.radios.all.iter().map(|u| u.radio.shared().air.live.recording().presses.len()).collect::<Vec<_>>();
+    until(&mut h, "they are still playing", &|a| a.radios.all.iter().all(|u| u.state() == State::Off && u.radio.shared().air.now_us > 0));
+    assert_eq!(heard(h.state()), [3, 2]);
+    // Both are on Live; a click brings one in front, and what is looked at closer is what that one heard.
+    assert_eq!(h.query_all_by_label_contains("Show fob_").count(), 2);
+    click(&mut h, "Show fob_315000000Hz_250000sps.cs8");
+    assert!(!h.state().radios.is_front(0) && h.state().radio().shared().air.live.recording().frequency == 315_000_000);
+    click(&mut h, "Open in Session");
+    settle(&mut h);
+    assert!(h.state().docs[0].rec.presses.len() == 2 && h.state().docs[0].rec.name.ends_with(", 315.00 MHz"), "{}", h.state().docs[0].rec.name);
+    click(&mut h, "Live");
+    click(&mut h, "Waterfall");
+    click(&mut h, "Radio 1: fob_433920000Hz_250000sps.cs8");
+    for _ in 0..2 {
+        // The second look takes the place of the first at the same radio, not of the one at the other.
+        click(&mut h, "Open in Session");
+        settle(&mut h);
+        assert_eq!(h.state().docs.iter().map(|d| d.rec.presses.len()).collect::<Vec<_>>(), [2, 3]);
+        h.state_mut().screen = Screen::Live;
+        h.run_steps(2);
+    }
+    // The remotes of both, while nothing is open.
+    click(&mut h, "Remotes");
+    until(&mut h, "their remotes are missing", &|a| a.library.remotes.len() == 2);
+    // Everything heard is forgotten in both; one is taken away, and the last one stays.
+    click(&mut h, "Live");
+    click(&mut h, "Clear");
+    assert_eq!(heard(h.state()), [0, 0]);
+    click(&mut h, "Remove");
+    assert!(!h.state().radios.several() && h.query_by_label("Remove").is_none());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// One radio cannot be used twice. The radios used are remembered, but for those that are gone the next time.
+#[test]
+fn radios_are_added_and_remembered() {
+    let dir = temp("added");
+    let two = || kat_radio::devices::Discovery {
+        radios: ["1111", "2222"].iter().map(|s| kat_radio::devices::FoundRadio::hackrf(Some(s.repeat(8)))).collect(),
+        problems: Vec::new(),
+    };
+    let begin = |discover: fn() -> kat_radio::devices::Discovery| {
+        let mut h = start_with(Start { dir: Some(dir.join("data")), radio: How { discover, ..How::default() }, ..Start::default() });
+        until(&mut h, "still looking", &|a| a.radios.all.iter().all(|u| u.radio.shared().found.is_some() && !u.radio.shared().looking));
+        h.run_steps(3);
+        h
+    };
+    let mut h = begin(two);
+    click(&mut h, "Add radio");
+    until(&mut h, "still looking", &|a| a.radios.all.iter().all(|u| !u.radio.shared().looking));
+    let names = |h: &Harness<'static, App>| h.state().radios.all.iter().filter_map(|u| u.radio.choice()).map(|c| c.name()).collect::<Vec<_>>();
+    assert_eq!(names(&h), ["HackRF …11111111", "HackRF …22222222"], "the one that is free");
+    h.state_mut().radio_mut().choose(1);
+    h.state_mut().radio_mut().tuning.frequency = 315_000_000;
+    h.run_steps(5);
+    // The same one twice does not start.
+    h.state_mut().radio_mut().choose(0);
+    h.run_steps(2);
+    h.state_mut().radios.toggle(false);
+    h.run_steps(3);
+    assert!(told(&h, "in use here already").starts_with("HackRF: ") && h.state().radio().shared().state == State::Off);
+    h.state_mut().radio_mut().choose(1);
+    h.run_steps(5);
+    drop(h);
+    let h = begin(two);
+    assert_eq!((names(&h).len(), h.state().radios.all[1].radio.tuning.frequency), (2, 315_000_000));
+    drop(h);
+    let h = begin(pretended);
+    assert_eq!(names(&h), ["HackRF …deadbeef"]);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// The program is closed with something heard and not saved: the next time it is offered, once.
+#[test]
+fn what_was_heard_is_not_lost() {
+    let dir = temp("lost");
+    let begin = |play: Vec<PathBuf>| {
+        let radio = How { play, speed: f64::INFINITY, discover: no_radio, ..How::default() };
+        start_with(Start { dir: Some(dir.join("data")), recordings: Some(dir.join("recordings")), radio, ..Start::default() })
+    };
+    let close = |mut h: Harness<'static, App>| eframe::App::on_exit(h.state_mut(), None);
+    let left = || crate::radios::left_in(&dir.join("data/heard")).len();
+    let play = played(&dir, 3);
+    let mut h = begin(vec![play.clone()]);
+    listen(&mut h);
+    assert!(h.query_by_label("Save and open").is_none());
+    close(h);
+    assert_eq!(left(), 1);
+    let mut h = begin(Vec::new());
+    assert!(h.query_by_label_contains("What the radio heard on ").is_some());
+    click(&mut h, "Save and open");
+    settle(&mut h);
+    assert_eq!((h.state().screen, h.state().docs[0].rec.presses.len(), left()), (Screen::Capture, 3, 0));
+    assert!(h.state().docs[0].rec.path.parent().unwrap().ends_with("recordings"));
+    close(h);
+    // What was saved, or cleared, is not kept a second time; and what is not wanted is gone.
+    let mut h = begin(vec![play.clone()]);
+    listen(&mut h);
+    click(&mut h, "Open in Session");
+    settle(&mut h);
+    click(&mut h, "Save as .sub");
+    settle(&mut h);
+    close(h);
+    assert_eq!(left(), 0);
+    let mut h = begin(vec![play.clone()]);
+    listen(&mut h);
+    click(&mut h, "Clear");
+    close(h);
+    assert_eq!(left(), 0);
+    let mut h = begin(vec![play]);
+    listen(&mut h);
+    close(h);
+    let mut h = begin(Vec::new());
+    click(&mut h, "Forget");
+    assert!(left() == 0 && h.query_by_label("Forget").is_none());
+    // Noise alone is not worth it.
+    let noise = dir.join("noise_433920000Hz_250000sps.cs8");
+    let mut x = 1u32;
+    let bytes: Vec<u8> = (0..1_000_000).map(|_| { x = x.wrapping_mul(1_664_525).wrapping_add(1_013_904_223); (x >> 27) as u8 }).collect();
+    std::fs::write(&noise, bytes).unwrap();
+    let mut h = begin(vec![noise]);
+    listen(&mut h);
+    close(h);
+    assert_eq!(left(), 0);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 #[test]
 fn a_radio_without_samples_shows_its_presses() {
     let dir = temp("pulses");
     let made = kat_core::recording::open(&made(&dir, 2)).unwrap();
     let mut h = start(vec![], None);
     {
-        let mut s = h.state().radio.shared();
+        let mut s = h.state().radio().shared();
         s.samples = false;
         let pairs = made.pulses.iter().map(|p| StoredLevelDuration { level: p.level, duration_us: p.duration_us }).collect();
         let mut c = Capture::from_pairs_with_rf(0, 433_920_000, pairs, Some(RfModulation::AM));
@@ -980,11 +1386,11 @@ fn a_radio_without_samples_shows_its_presses() {
     }
     h.run_steps(3);
     click(&mut h, "Go to press 1: CAME");
-    assert_eq!(h.state().sight.chosen, Some(0));
+    assert_eq!(h.state().radios.front().sight.chosen, Some(0));
     shot(&mut h, "flipper-live");
     click(&mut h, "Waterfall");
     click(&mut h, "Press 2, CAME");
-    assert_eq!(h.state().sight.chosen, Some(1));
+    assert_eq!(h.state().radios.front().sight.chosen, Some(1));
     shot(&mut h, "flipper-waterfall");
     std::fs::remove_dir_all(&dir).unwrap();
 }
@@ -995,7 +1401,7 @@ fn an_unread_signal_is_on_the_other_screens() {
     for name in ["Capture", "Session"] {
         let mut h = start(vec![], None);
         {
-            let mut s = h.state().radio.shared();
+            let mut s = h.state().radio().shared();
             let pairs = [(true, 700), (false, 700), (true, 200), (false, 1_300)].repeat(12).into_iter().map(|(level, duration_us)| StoredLevelDuration { level, duration_us }).collect();
             s.air.live.hear(Capture::from_pairs_with_rf(0, 433_920_000, pairs, Some(RfModulation::AM)), 0, None);
             assert_eq!((s.air.live.recording().bursts.len(), s.air.live.recording().presses.len()), (1, 0));
@@ -1199,7 +1605,7 @@ fn a_frame_is_changed_and_sent() {
     click(&mut h, &label);
     assert!(bit(&h, 17).ends_with(": 1"));
     assert!(says(&h, "bits changed").is_some(), "the checksum follows");
-    until(&mut h, "it is being sent", &|a| a.radio.shared().sending.is_none());
+    until(&mut h, "it is being sent", &|a| a.radio().shared().sending.is_none());
     click(&mut h, "Send now");
     let changed = received(&sent.recv_timeout(Duration::from_secs(10)).unwrap());
     let other = front(1, 0x3FA, 0x9C5F);
@@ -1212,7 +1618,7 @@ fn a_frame_is_changed_and_sent() {
     let label = bit(&h, 49);
     click(&mut h, &label);
     assert!(says(&h, " should be ").is_some());
-    until(&mut h, "it is being sent", &|a| a.radio.shared().sending.is_none());
+    until(&mut h, "it is being sent", &|a| a.radio().shared().sending.is_none());
     click(&mut h, "Send now");
     let wrong = received(&sent.recv_timeout(Duration::from_secs(10)).unwrap());
     assert!(wrong.iter().all(|f| *f == changed[0] ^ 1), "{wrong:X?}");
@@ -1261,7 +1667,7 @@ fn a_changed_frame_is_heard_as_it_was_changed() {
         if fm {
             click(&mut h, "2-FSK");
         }
-        until(&mut h, "it is being sent", &|a| a.radio.shared().sending.is_none());
+        until(&mut h, "it is being sent", &|a| a.radio().shared().sending.is_none());
         click(&mut h, "Send now");
         let m = sent.recv_timeout(Duration::from_secs(10)).unwrap();
         assert_eq!(m.modulation.is_fsk(), fm);
@@ -1277,10 +1683,10 @@ fn a_changed_frame_is_heard_as_it_was_changed() {
         let name = kat_radio::recorder::recording_file_name(tx_lo_frequency(m.frequency) as u32, TX_SAMPLE_RATE, m.frequency, kat_core::radio::dsp::IqFormat::Cs8);
         let path = dir.join(name);
         std::fs::write(&path, bytes).unwrap();
-        let mut other = start_with(Start { radio: How { play: Some(path), speed: f64::INFINITY, discover: no_radio, ..How::default() }, ..Start::default() });
+        let mut other = start_with(Start { radio: How { play: vec![path], speed: f64::INFINITY, discover: no_radio, ..How::default() }, ..Start::default() });
         listen(&mut other);
         {
-            let s = other.state().radio.shared();
+            let s = other.state().radio().shared();
             let rec = s.air.live.recording();
             assert!(!rec.bursts.is_empty() && rec.bursts.iter().all(|b| b.carrier_hz.unwrap().abs_diff(433_920_000) < 3_000), "{:?}", rec.bursts);
             assert!(rec.bursts.iter().all(|b| (b.path == Some(RfModulation::FM)) == fm), "{:?}", rec.bursts);
@@ -1303,7 +1709,7 @@ fn what_was_just_heard_is_changed_and_sent() {
     let dir = temp("just-heard");
     let play = played(&dir, 3);
     let (sink, sent) = std::sync::mpsc::channel();
-    let radio = How { play: Some(play), speed: f64::INFINITY, discover: no_radio, sink: Some(sink) };
+    let radio = How { play: vec![play], speed: f64::INFINITY, discover: no_radio, sink: Some(sink) };
     let mut h = start_with(Start { dir: Some(dir.join("data")), recordings: Some(dir.join("recordings")), radio, ..Start::default() });
     assert!(h.get_by_label("Change and send").accesskit_node().is_disabled(), "nothing was heard yet");
     listen(&mut h);
@@ -1330,7 +1736,7 @@ fn what_was_just_heard_is_changed_and_sent() {
     let before = &h.state().docs[0].rec;
     let of = |r: &kat_core::recording::Recording, press: usize| r.press_frame(press).unwrap().signal.data;
     assert_eq!((of(&again, 0) ^ of(before, 2)).count_ones(), 1, "{:X} {:X}", of(&again, 0), of(before, 2));
-    until(&mut h, "it is being sent", &|a| a.radio.shared().sending.is_none());
+    until(&mut h, "it is being sent", &|a| a.radio().shared().sending.is_none());
     // Everything that was heard is written to a file, which takes its place here. What was changed is still there.
     let changed = draft(&h);
     click(&mut h, "Save as .sub");
@@ -1357,13 +1763,13 @@ fn what_is_sent_can_be_stopped_and_saved() {
     }
     h.run_steps(3);
     click(&mut h, "Send now");
-    until(&mut h, "it is not being sent", &|a| a.radio.shared().sending.as_ref().is_some_and(|s| s.0.share() > 0.001));
+    until(&mut h, "it is not being sent", &|a| a.radio().shared().sending.as_ref().is_some_and(|s| s.0.share() > 0.001));
     assert!(h.query_by_label("Send now").is_none(), "one at a time");
     click(&mut h, "Stop sending");
-    until(&mut h, "it did not stop", &|a| a.radio.shared().sending.is_none());
+    until(&mut h, "it did not stop", &|a| a.radio().shared().sending.is_none());
     let whole = sent.recv_timeout(Duration::from_secs(5)).unwrap();
     assert!(whole.air_us() > 20_000_000 && received(&whole).len() == 150);
-    let s = h.state().radio.shared().sent[0].clone();
+    let s = h.state().radio().shared().sent[0].clone();
     assert!(s.stopped && s.end_us - s.start_us < 10_000_000 && s.what == "Not read", "{s:?}");
     assert!(says(&h, "Not read, stopped").is_some());
     // All of it on screen, and one frame again.
@@ -1393,13 +1799,13 @@ fn sending_says_why_it_cannot() {
     let dir = temp("cannot");
     let mut h = start(vec![checked(&dir)], None);
     click(&mut h, "Edit");
-    until(&mut h, "radios were not looked for", &|a| a.radio.shared().found.is_some());
+    until(&mut h, "radios were not looked for", &|a| a.radio().shared().found.is_some());
     assert!(says(&h, "No radio is plugged in").is_some() && says(&h, "No radio found").is_some());
-    let why = |h: &Harness<'static, App>| h.state().radio.send_problem();
+    let why = |h: &Harness<'static, App>| h.state().radio().send_problem();
     assert!(why(&h).is_some());
     h.get_by_label("Send now").click();
     h.run_steps(3);
-    assert!(h.state().radio.shared().sending.is_none() && h.state().radio.shared().sent.is_empty());
+    assert!(h.state().radio().shared().sending.is_none() && h.state().radio().shared().sent.is_empty());
     // A frequency no radio may send on.
     let a = h.state_mut().docs[0].attempts.values_mut().next().unwrap();
     a.frequency = "1575.42".into();
@@ -1553,7 +1959,7 @@ fn the_receivers_settings_are_kept() {
     }
     assert!(h.query_by_label("HackRF: not found").is_some());
     click(&mut h, "868.350");
-    assert_eq!(h.state().radio.tuning.frequency, 868_350_000);
+    assert_eq!(h.state().radio().tuning.frequency, 868_350_000);
     h.get_by_label("Frequency, MHz").focus();
     h.run_steps(2);
     h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
@@ -1562,13 +1968,13 @@ fn the_receivers_settings_are_kept() {
     h.run_steps(2);
     h.key_press(egui::Key::Enter);
     h.run_steps(3);
-    assert_eq!(h.state().radio.tuning.frequency, 434_420_000);
+    assert_eq!(h.state().radio().tuning.frequency, 434_420_000);
     click(&mut h, "FM");
     click(&mut h, "Zoom out");
     drop(h);
     let h = start(vec![], Some(dir.clone()));
     let app = h.state();
-    assert_eq!((app.radio.tuning.frequency, app.radio.tuning.demodulation, app.sight.window), (434_420_000, crate::radio::Demodulation::Fm, 20.0));
+    assert_eq!((app.radio().tuning.frequency, app.radio().tuning.demodulation, app.radios.front().sight.window), (434_420_000, crate::radio::Demodulation::Fm, 20.0));
     drop(h);
     std::fs::remove_dir_all(&dir).unwrap();
 }
@@ -1630,7 +2036,7 @@ fn shots() {
     let mut files: Vec<PathBuf> = library(ESCAPE).into_iter().collect();
     files.extend(std::env::var_os("KAT_GUI_IQ").map(PathBuf::from));
     let iq = files.len() > 1;
-    let mut h = start(files, None);
+    let mut h = start_with(Start { files, recordings: Some(dir.clone()), radio: How { discover: no_radio, ..How::default() }, ..Start::default() });
     for flavour in ["mocha", "latte"] {
         h.state_mut().active = 0;
         h.state_mut().screen = Screen::Capture;
@@ -1681,6 +2087,9 @@ fn shots() {
             let library = &mut h.state_mut().library;
             if let Some(i) = library.remotes.iter().position(|r| r.has(remote)) {
                 library.edit(i, |r| r.name = name.into());
+                if remote == "FCA7C7BF" {
+                    library.edit(i, |r| r.car = crate::library::Car { year: "2016".into(), make: "Ford".into(), model: "Escape".into(), region: "NA".into() });
+                }
             }
         }
         (h.state_mut().active, h.state_mut().screen) = (0, Screen::Capture);
@@ -1701,7 +2110,7 @@ fn shots() {
     }
     // A remote with every kind of field in its frame.
     if let Some(file) = library("stellantis-us/2019_chrysler_pacifica_ul2_l2_t2_rs2_sd2_sd2_p2_t2.sub") {
-        let mut h = start(vec![file], None);
+        let mut h = start_with(Start { files: vec![file], recordings: Some(dir.clone()), radio: How { discover: no_radio, ..How::default() }, ..Start::default() });
         h.run_steps(5);
         h.state_mut().library.edit(0, |r| r.name = "2019 Chrysler Pacifica".into());
         click(&mut h, "Remotes");
@@ -1715,7 +2124,7 @@ fn shots() {
         let mut h = start(vec![], None);
         h.run_steps(20);
         shot(&mut h, "live-off");
-        let radio = How { play: Some(play), speed: f64::INFINITY, discover: no_radio, ..How::default() };
+        let radio = How { play: vec![play], speed: f64::INFINITY, discover: no_radio, ..How::default() };
         let mut h = start_with(Start { recordings: Some(dir.clone()), radio, ..Start::default() });
         listen(&mut h);
         for flavour in ["mocha", "latte"] {

@@ -3,6 +3,7 @@
 use crate::fall::{Fall, Look};
 use crate::library::Library;
 use crate::radio::{Air, Choice, Close, Demodulation, Radio, State, Tuning};
+use crate::radios::{Radios, Unit, MOST};
 use crate::theme::{body, bold, mono, mono_bold, primary, tag, warning, Flavour, Palette};
 use crate::time::View;
 use eframe::egui::{self, Align2, Button, ComboBox, Margin, Pos2, Rect, RichText, Sense, Slider, Stroke, Ui};
@@ -162,8 +163,65 @@ pub enum Go {
     Edit(Option<usize>),
 }
 
-/// The panel on the right. Where a finished recording goes is `into`.
-pub fn side(ui: &mut Ui, radio: &mut Radio, sight: &mut Sight, p: &Palette, into: Option<&PathBuf>, waterfall: bool) -> Option<Go> {
+/// The radios side by side: the one in front is chosen, and another can be added.
+pub fn tabs(ui: &mut Ui, radios: &mut Radios, p: &Palette) {
+    if radios.several() {
+        let mut show = None;
+        for (i, u) in radios.all.iter().enumerate() {
+            let (on, state) = (radios.is_front(i), u.state());
+            // (A recording that is played has a long name.)
+            let name: String = u.name().chars().take(22).collect();
+            let text = format!("     {}  {name}", mhz(u.radio.frequency()));
+            let fill = if on { p.tint(p.mauve, 0.26) } else { p.base };
+            let button = ui.add(Button::new(RichText::new(text).font(bold(14.0))).fill(fill).stroke(Stroke::new(1.0, if on { p.mauve } else { p.surface1 })));
+            button.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, format!("Radio {}: {}", i + 1, u.name())));
+            light(ui, p, button.rect.left_center() + egui::vec2(17.0, 0.0), state);
+            if button.on_hover_text(if state == State::On { "Listening" } else { "Stopped" }).clicked() {
+                show = Some(i);
+            }
+        }
+        if let Some(i) = show {
+            radios.show(i);
+        }
+    }
+    add(ui, radios);
+}
+
+pub fn add(ui: &mut Ui, radios: &mut Radios) {
+    let more = ui.add_enabled(radios.all.len() < MOST, Button::new("Add radio"));
+    if more.on_hover_text("Listen with another radio at the same time, on a frequency of its own").clicked() {
+        radios.add();
+    }
+}
+
+/// A light: on while a radio listens.
+pub fn light(ui: &Ui, p: &Palette, at: Pos2, state: State) {
+    match state {
+        State::On => ui.painter().circle_filled(at, 4.5, p.green),
+        State::Starting | State::Stopping => ui.painter().circle_filled(at, 4.5, p.yellow),
+        State::Off => ui.painter().circle_stroke(at, 4.0, Stroke::new(1.5, p.surface2)),
+    };
+}
+
+/// The panel on the right, about the radio in front. Where a finished recording goes is `into`.
+pub fn side(ui: &mut Ui, radios: &mut Radios, p: &Palette, into: Option<&PathBuf>, waterfall: bool) -> Option<Go> {
+    let several = radios.several();
+    let (mut toggle, mut remove) = (false, false);
+    let Unit { radio, sight, .. } = radios.front_mut();
+    let go = about(ui, radio, sight, p, into, waterfall, several.then_some((&mut toggle, &mut remove)));
+    if toggle {
+        radios.toggle(false);
+    }
+    if remove {
+        let i = (0..radios.all.len()).find(|&i| radios.is_front(i)).unwrap_or(0);
+        radios.remove(i);
+    }
+    go
+}
+
+/// `alone`: with several radios each is started, and taken away, by itself.
+#[allow(clippy::too_many_arguments)]
+fn about(ui: &mut Ui, radio: &mut Radio, sight: &mut Sight, p: &Palette, into: Option<&PathBuf>, waterfall: bool, alone: Option<(&mut bool, &mut bool)>) -> Option<Go> {
     let mut go = None;
     let (state, samples, recording, clipped) = {
         let s = radio.shared();
@@ -180,6 +238,14 @@ pub fn side(ui: &mut Ui, radio: &mut Radio, sight: &mut Sight, p: &Palette, into
     egui::ScrollArea::vertical().id_salt("receiver").max_height(height).auto_shrink([false, false]).show(ui, |ui| {
         ui.spacing_mut().item_spacing.y = 8.0;
         which(ui, radio, p, state);
+        if let Some((toggle, remove)) = alone {
+            ui.horizontal(|ui| {
+                let on = state == State::On;
+                let ready = matches!(state, State::On | State::Off) && radio.choice().is_some();
+                *toggle = ui.add_enabled(ready, Button::new(if on { "Stop this one" } else { "Start this one" })).clicked();
+                *remove = ui.button("Remove").on_hover_text("Stop it, and go on without it. What only it has heard is forgotten").clicked();
+            });
+        }
         let choice = radio.choice();
         let kind = choice.as_ref().and_then(Choice::kind);
         if matches!(choice, Some(Choice::Playback(_))) {
@@ -338,7 +404,9 @@ pub fn which(ui: &mut Ui, radio: &mut Radio, p: &Palette, state: State) {
             let combo = ComboBox::from_id_salt("radio").width(ui.available_width()).truncate();
             let shown = combo.selected_text(found[now].name()).show_ui(ui, |ui| {
                 for (i, c) in found.iter().enumerate() {
-                    ui.selectable_value(&mut chosen, i, c.name());
+                    // Another one here has it.
+                    let taken = matches!(c, Choice::Radio(_)) && radio.avoid.contains(&c.name());
+                    ui.add_enabled_ui(!taken, |ui| ui.selectable_value(&mut chosen, i, if taken { format!("{}, in use", c.name()) } else { c.name() }));
                 }
             });
             shown.response.on_hover_text(found[now].name());
@@ -349,7 +417,7 @@ pub fn which(ui: &mut Ui, radio: &mut Radio, p: &Palette, state: State) {
     }
 }
 
-fn mhz(hz: u32) -> String {
+pub fn mhz(hz: u32) -> String {
     let text = format!("{:.6}", f64::from(hz) / 1e6);
     // Three places at least.
     let keep = text.trim_end_matches('0').len().max(text.len() - 3);
@@ -485,20 +553,27 @@ pub fn heard(ui: &mut Ui, p: &Palette, air: &Air, press: Option<usize>, state: S
     });
 }
 
-/// The large button that starts and stops the radio.
-pub fn start_stop(ui: &mut Ui, radio: &mut Radio, p: &Palette) {
-    let (state, any) = {
-        let s = radio.shared();
-        (s.state, s.found.as_ref().is_some_and(|f| !f.is_empty()))
+/// The large button that starts and stops the radio, or all of them.
+pub fn start_stop(ui: &mut Ui, radios: &mut Radios, p: &Palette) {
+    let several = radios.several();
+    let any = radios.all.iter().any(|u| u.radio.shared().found.as_ref().is_some_and(|f| !f.is_empty()));
+    let state = if !several {
+        radios.front().state()
+    } else if radios.is_listening() {
+        State::On
+    } else {
+        radios.all.iter().map(Unit::state).find(|s| *s != State::Off).unwrap_or_default()
     };
-    let text = match state {
-        State::Off => "Start",
-        State::Starting => "Starting",
-        State::On => "Stop",
-        State::Stopping => "Stopping",
+    let text = match (state, several) {
+        (State::Off, false) => "Start",
+        (State::Off, true) => "Start all",
+        (State::Starting, _) => "Starting",
+        (State::On, false) => "Stop",
+        (State::On, true) => "Stop all",
+        (State::Stopping, _) => "Stopping",
     };
     let clicked = ui.add_enabled_ui(any && matches!(state, State::Off | State::On), |ui| primary(ui, p, text)).inner.clicked();
     if clicked {
-        radio.toggle();
+        radios.toggle(several);
     }
 }

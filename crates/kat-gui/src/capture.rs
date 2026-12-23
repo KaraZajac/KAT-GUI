@@ -5,6 +5,7 @@ use crate::bench::Is;
 use crate::doc::Doc;
 use crate::lanes::{self, cell, NAMES, RULER};
 use crate::library::Library;
+use crate::protocols;
 use crate::reverse::colored;
 use crate::session;
 use crate::theme::{body, bold, facts, mono, mono_bold, tag, warning, Palette};
@@ -22,26 +23,42 @@ const LANE: f32 = 44.0;
 /// Room for the whole session under the lanes.
 const OVERVIEW: f32 = 118.0;
 
-/// Whether the press in view is to be changed and sent.
-pub fn show(ui: &mut Ui, doc: &mut Doc, library: &Library, p: &Palette) -> bool {
-    let mut edit = false;
+/// What a button of the screen leads to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Go {
+    /// Change the press in view, and send it.
+    Edit,
+    /// Save it to a file of its own.
+    Save,
+    /// Read about this protocol.
+    Protocol(String),
+}
+
+/// `saves`: there is a folder to save to.
+pub fn show(ui: &mut Ui, doc: &mut Doc, library: &Library, p: &Palette, saves: bool) -> Option<Go> {
+    let mut go = None;
     Panel::right("capture-side")
         .exact_size(292.0)
         .resizable(false)
         .frame(egui::Frame::new().fill(p.mantle).inner_margin(Margin::same(16)))
-        .show(ui, |ui| side(ui, doc, library, p));
+        .show(ui, |ui| side(ui, doc, library, p, &mut go));
     CentralPanel::default().frame(egui::Frame::new().fill(p.base)).show(ui, |ui| {
         if doc.rec.kind == Kind::Key {
             saved_key(ui, doc, p);
+            egui::Frame::new().inner_margin(Margin::symmetric(24, 0)).show(ui, |ui| {
+                if ui.add_enabled(saves, Button::new("Save it as")).on_hover_text("As a .fob of KAT, or as a Flipper key").clicked() {
+                    go = Some(Go::Save);
+                }
+            });
             return;
         }
         ui.spacing_mut().item_spacing.y = 0.0;
         keys(ui, doc);
-        edit = tools(ui, doc, p);
+        go = tools(ui, doc, p, saves).or(go.take());
         lanes(ui, doc, p);
         overview(ui, doc, p);
     });
-    edit
+    go
 }
 
 /// A saved key has a frame and no signal to draw.
@@ -85,9 +102,9 @@ fn keys(ui: &mut Ui, doc: &mut Doc) {
     }
 }
 
-fn tools(ui: &mut Ui, doc: &mut Doc, p: &Palette) -> bool {
+fn tools(ui: &mut Ui, doc: &mut Doc, p: &Palette, saves: bool) -> Option<Go> {
     let total = doc.total();
-    let mut edit = false;
+    let mut go = None;
     egui::Frame::new().inner_margin(Margin::symmetric(16, 10)).show(ui, |ui| {
         ui.spacing_mut().item_spacing.y = 6.0;
         ui.horizontal_wrapped(|ui| {
@@ -111,11 +128,16 @@ fn tools(ui: &mut Ui, doc: &mut Doc, p: &Palette) -> bool {
             if ui.add_enabled(doc.rec.presses.len() > 1, Button::new("Compare with next press").fill(fill)).clicked() {
                 doc.compare = !doc.compare;
             }
-            edit = ui.button("Change and send").on_hover_text("Change its bits, or send it as it is").clicked();
+            if ui.button("Change and send").on_hover_text("Change its bits, or send it as it is").clicked() {
+                go = Some(Go::Edit);
+            }
+            if ui.add_enabled(saves, Button::new("Save press")).on_hover_text("To a file of its own: a .fob of KAT, or a .sub for a Flipper").clicked() {
+                go = Some(Go::Save);
+            }
             lanes::at_the_end(ui, p, &format!("{} shown", length(doc.view.width)));
         });
     });
-    edit
+    go
 }
 
 /// The frame of the next press that stands where `frame` does in its own, and how much later it is.
@@ -466,7 +488,7 @@ fn painter_tick(ui: &Ui, p: &Palette, at: Rect, on: bool) {
 }
 
 /// The press in view, all presses, and the notes.
-fn side(ui: &mut Ui, doc: &mut Doc, library: &Library, p: &Palette) {
+fn side(ui: &mut Ui, doc: &mut Doc, library: &Library, p: &Palette, go: &mut Option<Go>) {
     let press = doc.press();
     match press.and_then(|i| doc.rec.press_frame(i).cloned()) {
         Some(f) => {
@@ -494,8 +516,15 @@ fn side(ui: &mut Ui, doc: &mut Doc, library: &Library, p: &Palette) {
                 });
                 ui.end_row();
                 label(ui, "Protocol");
-                ui.label(&f.protocol);
+                if protocols::link(ui, p, &f.protocol) {
+                    *go = Some(Go::Protocol(f.protocol.clone()));
+                }
                 ui.end_row();
+                if let Some(car) = doc.rec.about.as_ref().map(car_of).filter(|c| !c.is_empty()) {
+                    label(ui, "Car");
+                    ui.add(egui::Label::new(car).wrap());
+                    ui.end_row();
+                }
             });
         }
         None => {
@@ -504,7 +533,7 @@ fn side(ui: &mut Ui, doc: &mut Doc, library: &Library, p: &Palette) {
         }
     }
     if let Some(note) = doc.rec.note.clone() {
-        warning(ui, p, &format!("Damaged file: {note}"));
+        warning(ui, p, &note);
     }
     if matches!(&doc.rec.kind, Kind::Iq(i) if !(i.centre_stated && i.rate_stated)) {
         session::settings(ui, doc, p);
@@ -537,6 +566,12 @@ fn side(ui: &mut Ui, doc: &mut Doc, library: &Library, p: &Palette) {
     if ui.add_sized(size, edit).labelled_by(title.id).changed() {
         doc.touch();
     }
+}
+
+/// The car a `.fob` names.
+fn car_of(about: &kat_core::save::About) -> String {
+    let year = about.year.map(|y| y.to_string()).unwrap_or_default();
+    [year.as_str(), &about.make, &about.model].iter().map(|s| s.trim()).filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" ")
 }
 
 /// One line of the list of presses; whether it was clicked.

@@ -7,9 +7,9 @@ use eframe::egui::Context;
 use kat_core::analysis::check::{self, Check, Found};
 use kat_core::analysis::compare::Class;
 use kat_core::analysis::reverse::{self, Bit, Burst, Code, Columns, Fit, Lengths, Rules, Table};
+use kat_core::analysis::values::{self, Place};
 use kat_core::edit::Read;
 use kat_core::parts::{self, Part, Slice};
-use kat_core::protocols::protocol_info;
 use kat_core::recording::Recording;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -37,9 +37,14 @@ pub enum Is {
     Named(usize),
     /// Its place among [`Bench::checks`].
     Check(usize),
+    /// A number the decoder reads: its place in [`NUMBERS`].
+    Number(usize),
     /// What its bits do from press to press.
     Plain(Class),
 }
+
+/// The numbers a decoder reads in a frame, as the screens call them.
+pub const NUMBERS: [&str; 3] = ["Remote", "Button", "Counter"];
 
 /// A field of the frame as it is shown.
 #[derive(Debug, Clone, PartialEq)]
@@ -57,6 +62,9 @@ pub struct Bench {
     /// The parts it is made of, and the button of each press.
     of: Vec<usize>,
     names: HashMap<usize, String>,
+    /// What the decoder read in each press ([`NUMBERS`]), and where that stands in the frame.
+    read: HashMap<usize, [Option<u32>; 3]>,
+    known: Vec<(usize, Place)>,
     pub pause_us: u32,
     pub rules: Rules,
     /// The rules that were found, to go back to.
@@ -99,10 +107,11 @@ impl Bench {
             None => format!("unread {:.0}", clock.map_or(0.0, |c| c.0)),
         };
         let names = of.iter().filter_map(|&i| Some((i, rec.press_frame(parts.get(i)?.press?)?.button_label()))).collect();
-        let hint = match frame {
-            Some(f) => protocol_info(&f.protocol).and_then(|i| Code::of(i.encoding)),
-            None => Code::guessed(&measured.report.timing.coding),
+        let numbers = |i: usize| {
+            let s = &rec.press_frame(parts.get(i)?.press?)?.signal;
+            Some((i, [s.serial, s.button.map(u32::from), s.counter.map(u32::from)]))
         };
+        let read = of.iter().filter_map(|&i| numbers(i)).collect();
         let usual = parts::usual_pause(rec, &parts, &of);
         let saved = saved.iter().find(|r| r.signal == key);
         let start = Rules { code: Code::Levels, flip: false, clock_us: clock.map_or(500.0, |c| c.0), skew_us: 0.0, beside: reverse::Beside::Fixed(0.0), line_up: reverse::LineUp::Shared, shift: 0 };
@@ -110,6 +119,8 @@ impl Bench {
             key,
             of,
             names,
+            read,
+            known: Vec::new(),
             pause_us: saved.map_or(usual, |r| r.pause_us),
             rules: start,
             found: start,
@@ -135,7 +146,7 @@ impl Bench {
             parts,
         };
         bench.cut_with(rec, false);
-        bench.found = bench.as_decoded(rec, reverse::guess(&bench.bursts, hint, clock).unwrap_or(start));
+        bench.found = parts::rules(rec, &bench.parts, &bench.of, &bench.bursts, clock).unwrap_or(start);
         bench.rules = saved.map_or(bench.found, |r| r.rules);
         bench.cut(rec);
         if let Some(checks) = saved.and_then(|r| r.checks.clone()) {
@@ -145,16 +156,6 @@ impl Bench {
         let varies = bench.columns.fields.iter().find(|f| f.class != Class::Fixed);
         bench.picked = varies.map(|f| (f.start, f.start + f.len - 1));
         Some(bench)
-    }
-
-    /// Where a decoder says what the bits are, 0 and 1 are as it has them.
-    fn as_decoded(&self, rec: &Recording, rules: Rules) -> Rules {
-        let frame = self.of.iter().find_map(|&i| self.parts[i].copies.iter().find_map(|c| c.frame));
-        let Some(line) = frame.and_then(|f| rec.line(f)).filter(|l| l.matched) else { return rules };
-        let want: Vec<bool> = line.frame().iter().map(|s| s.bit).take(48).collect();
-        let table = reverse::read(&self.bursts, &rules);
-        let has = |flip: bool| table.rows.iter().take(8).any(|r| r.bits.windows(want.len()).any(|w| w.iter().zip(&want).all(|(a, b)| *a == Some(*b != flip))));
-        Rules { flip: !want.is_empty() && !has(false) && has(true), ..rules }
     }
 
     /// Cut the parts into bursts: at the pause, and where the frame begins again without one.
@@ -180,7 +181,26 @@ impl Bench {
         let last = self.table.columns.saturating_sub(1);
         self.picked = self.picked.filter(|(a, _)| *a <= last).map(|(a, z)| (a, z.min(last)));
         self.placed.clear();
+        self.find_numbers();
         self.version += 1;
+    }
+
+    /// Where the numbers stand that the decoder reads.
+    fn find_numbers(&mut self) {
+        let frames = self.frames();
+        let mut known = Vec::new();
+        for which in 0..NUMBERS.len() {
+            let said: Option<Vec<u32>> = frames.iter().map(|f| self.read.get(&f.0)?[which]).collect();
+            let Some(said) = said.filter(|s| !s.is_empty()) else { continue };
+            let bits: Vec<Vec<bool>> = frames.iter().map(|f| f.2.clone()).collect();
+            for place in values::find(&bits, &said) {
+                let free = |p: &(usize, Place)| p.1.first + p.1.bits <= place.first || place.first + place.bits <= p.1.first;
+                if known.iter().all(free) {
+                    known.push((which, place));
+                }
+            }
+        }
+        self.known = known;
     }
 
     /// When each bit of a row begins and ends in the recording (µs).
@@ -269,8 +289,9 @@ impl Bench {
         let of = |c: usize| -> Option<Is> {
             let named = self.fields.iter().position(|f| (f.first..=f.last).contains(&c)).map(Is::Named);
             let check = || self.checks.iter().position(|k| (k.check.at..k.check.at + k.check.bits).contains(&c)).map(Is::Check);
+            let number = || self.known.iter().find(|(_, p)| (p.first..p.first + p.bits).contains(&c)).map(|(which, _)| Is::Number(*which));
             let plain = || self.columns.fields.iter().find(|f| (f.start..f.start + f.len).contains(&c)).map(|f| Is::Plain(f.class));
-            named.or_else(check).or_else(plain)
+            named.or_else(check).or_else(number).or_else(plain)
         };
         let mut out: Vec<Field> = Vec::new();
         for c in 0..self.table.columns {
@@ -281,6 +302,7 @@ impl Bench {
                     let name = match is {
                         Is::Named(i) => self.fields[i].name.clone(),
                         Is::Check(i) => self.checks[i].check.name(),
+                        Is::Number(which) => NUMBERS[which].to_string(),
                         Is::Plain(class) => class_name(class).to_string(),
                     };
                     out.push(Field { first: c, last: c, name, is });
@@ -346,6 +368,16 @@ impl Bench {
             let details = Some(k.check.details()).filter(|d| !d.is_empty()).map_or(String::new(), |d| format!(" ({d})"));
             let gap = k.check.without.map_or(String::new(), |(a, z)| format!(" without {} to {z}", a + 1));
             return Some(format!("{}{details} over bits {} to {}{gap}. It holds in {}.", k.check.name(), k.check.from + 1, k.check.to, k.often()));
+        }
+        if let Some((which, place)) = self.known.iter().find(|(_, p)| (p.first, p.first + p.bits - 1) == (first, last)) {
+            let what = ["the remote's number", "the button", "the counter"][*which];
+            let how = match (place.reversed, place.inverted) {
+                (false, false) => "",
+                (false, true) => ", every bit turned over",
+                (true, false) => ", the last bit first",
+                (true, true) => ", the last bit first and every bit turned over",
+            };
+            return Some(format!("What KAT reads as {what}{how}."));
         }
         let f = self.columns.fields.iter().find(|f| f.start <= first && last < f.start + f.len)?;
         Some(match f.class {

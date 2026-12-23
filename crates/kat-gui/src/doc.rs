@@ -164,6 +164,8 @@ pub struct Doc {
     /// Reverse: the parts by kind, and each kind that has been put on the bench.
     kinds: Option<Work<Arc<Vec<Vec<usize>>>>>,
     benches: HashMap<Topic, Work<Option<Box<Bench>>>>,
+    /// The radio that heard it ([`crate::radios::Unit::number`]), as long as it is in no file.
+    pub heard_by: Option<usize>,
     /// Edit: what was changed, by when the press begins (µs).
     pub attempts: HashMap<u64, Attempt>,
     /// Analysis: the selected range instead of a part, and the burst whose edges are shown.
@@ -201,6 +203,7 @@ impl Doc {
             studies: HashMap::new(),
             kinds: None,
             benches: HashMap::new(),
+            heard_by: None,
             attempts: HashMap::new(),
             stretch: false,
             burst: 0,

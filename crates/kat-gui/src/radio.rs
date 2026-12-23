@@ -279,6 +279,8 @@ pub struct Air {
     /// How far the time line reaches (µs), and when that was.
     pub now_us: u64,
     pub now_at: Instant,
+    /// What time it was at places on the time line (µs): it stands still while the radio is off.
+    clock: Vec<(u64, chrono::DateTime<chrono::Local>)>,
     pub rows: Option<Rows>,
     /// The frequency the samples were tuned to.
     pub tuned_hz: Option<u32>,
@@ -291,7 +293,19 @@ impl Air {
     fn new(frequency: u32) -> Self {
         let since = chrono::Local::now();
         let id = format!("live {}", since.format("%Y-%m-%d %H:%M:%S%.6f"));
-        Self { live: LiveRecording::new("Live", frequency), id, since, now_us: 0, now_at: Instant::now(), rows: None, tuned_hz: None, close: VecDeque::new(), sessions: Vec::new() }
+        Self { live: LiveRecording::new("Live", frequency), id, since, now_us: 0, now_at: Instant::now(), clock: vec![(0, since)], rows: None, tuned_hz: None, close: VecDeque::new(), sessions: Vec::new() }
+    }
+
+    /// The time line goes on from where it stood.
+    fn go_on(&mut self) {
+        self.now_at = Instant::now();
+        self.clock.push((self.now_us, chrono::Local::now()));
+    }
+
+    /// What time it was at `us` on the time line.
+    pub fn time_of(&self, us: u64) -> chrono::DateTime<chrono::Local> {
+        let (from, at) = self.clock.iter().rev().find(|c| c.0 <= us).copied().unwrap_or((0, self.since));
+        at + chrono::Duration::microseconds((us - from) as i64)
     }
 
     /// Where receive session `id` starts on the time line; a new one starts now.
@@ -384,8 +398,9 @@ enum Command {
 /// What to listen with besides the radios on USB, and how they are looked for.
 #[derive(Clone)]
 pub struct How {
-    /// An IQ recording to offer beside the radios, and how fast it is played (1: as it was recorded).
-    pub play: Option<PathBuf>,
+    /// IQ recordings to offer beside the radios, one for each radio there is, and how fast they are played (1: as they were
+    /// recorded).
+    pub play: Vec<PathBuf>,
     pub speed: f64,
     pub discover: fn() -> Discovery,
     /// For the tests: what is sent goes here, and to no radio.
@@ -394,7 +409,7 @@ pub struct How {
 
 impl Default for How {
     fn default() -> Self {
-        Self { play: None, speed: 1.0, discover: || discover(&RadioKind::ALL, None), sink: None }
+        Self { play: Vec::new(), speed: 1.0, discover: || discover(&RadioKind::ALL, None), sink: None }
     }
 }
 
@@ -410,6 +425,8 @@ pub struct Radio {
     pub chosen: usize,
     pub wanted: String,
     searches: u32,
+    /// Radios that are used beside this one: another is taken when none is asked for by name.
+    pub avoid: Vec<String>,
     playback: Option<PathBuf>,
     /// The recording is to be played as soon as it is on the list.
     play: bool,
@@ -442,10 +459,10 @@ impl Radio {
             searches: 0,
         }));
         let (commands, inbox) = channel();
-        let (theirs, ctx, playback) = (shared.clone(), ctx.clone(), how.play.clone());
+        let (theirs, ctx, playback) = (shared.clone(), ctx.clone(), how.play.first().cloned());
         let pretends = how.sink.is_some();
         let control = std::thread::Builder::new().name("radio".into()).spawn(move || control(&inbox, &theirs, &ctx, &how)).ok();
-        Self { gains: Cell::new((tuning.lna, tuning.vga, tuning.amp)), shared, commands: Some(commands), control, tuning, chosen: 0, wanted, searches: 0, pretends, play: playback.is_some(), playback }
+        Self { gains: Cell::new((tuning.lna, tuning.vga, tuning.amp)), shared, commands: Some(commands), control, tuning, chosen: 0, wanted, searches: 0, avoid: Vec::new(), pretends, play: playback.is_some(), playback }
     }
 
     pub fn shared(&self) -> MutexGuard<'_, Shared> {
@@ -497,13 +514,22 @@ impl Radio {
         };
         if searches != self.searches {
             self.searches = searches;
-            self.chosen = place.unwrap_or(0);
+            match place {
+                Some(i) => self.chosen = i,
+                None => self.take_free(),
+            }
             if std::mem::take(&mut self.play) {
                 let at = self.shared().found.iter().flatten().position(|c| matches!(c, Choice::Playback(_)));
                 self.chosen = at.unwrap_or(0);
                 self.toggle();
             }
         }
+    }
+
+    /// Choose a radio that is not used beside this one; the first if there is none.
+    pub fn take_free(&mut self) {
+        let free = self.shared().found.as_ref().and_then(|f| f.iter().position(|c| !self.avoid.contains(&c.name())));
+        self.chosen = free.unwrap_or(0);
     }
 
     /// What there is to listen with, as it is chosen.
@@ -719,7 +745,7 @@ fn transmit(choice: &Choice, m: &Message, tuning: &Tuning, watch: &Arc<TxWatch>,
         let mut s = lock(shared);
         // The time line stands still while no radio is on.
         if run.is_none() {
-            s.air.now_at = Instant::now();
+            s.air.go_on();
         }
         s.air.tick();
         s.air.now_us
@@ -808,8 +834,8 @@ fn begin(choice: &Choice, tuning: &Tuning, shared: &Arc<Mutex<Shared>>, ctx: &Co
         }
         Source::Playback(p) => p.start(tap)?,
     }
-    // The time line goes on from where it stood, however long the radio was off.
-    lock(shared).air.now_at = Instant::now();
+    // However long the radio was off.
+    lock(shared).air.go_on();
     Ok(Run { source, worker: Some(worker) })
 }
 
@@ -946,6 +972,19 @@ mod tests {
         rows.learn_anew();
         push(&mut rows, -95.0, LEARNING as usize);
         assert!((rows.quiet_db() + 95.0).abs() < 1.0, "{}", rows.quiet_db());
+    }
+
+    /// The radio was off for an hour between two presses.
+    #[test]
+    fn the_time_of_a_press() {
+        let mut air = Air::new(433_920_000);
+        let ago = |minutes: i64| chrono::Local::now() - chrono::Duration::minutes(minutes);
+        air.clock = vec![(0, ago(90)), (0, ago(80)), (5_000_000, ago(20))];
+        assert_eq!(air.time_of(2_000_000), air.clock[1].1 + chrono::Duration::seconds(2));
+        assert_eq!(air.time_of(7_500_000), air.clock[2].1 + chrono::Duration::milliseconds(2_500));
+        air.now_us = 9_000_000;
+        air.go_on();
+        assert!(air.clock.last().unwrap().0 == 9_000_000 && (chrono::Local::now() - air.time_of(9_000_000)).num_milliseconds() < 1_000);
     }
 
     /// A Flipper reports pulses on a clock of its own, and sends no samples to set it by.
