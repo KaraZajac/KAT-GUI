@@ -7,7 +7,7 @@ It works like a logic analyzer, with KAT's protocol decoders underneath.
 ![The Capture screen: a car key's carrier, with its bits, bytes and frame lined up below, and the next press under it](docs/images/capture-mocha.png)
 
 **This is an early version, from source only.** It listens with a radio, opens saved recordings, changes a signal bit
-by bit, and sends it. So far it has been run on Linux only.
+by bit, and sends it. It has run on Linux and on Windows x64 (HackRF reception).
 
 ## What works
 
@@ -186,6 +186,8 @@ it. [KAT-Recordings](https://github.com/KaraZajac/KAT-Recordings) has some
 700 recordings to try.
 
 ## Build and run
+
+For Windows x64 with a HackRF, see [Build on Windows](docs/windows.md).
 
 It needs [Rust](https://rustup.rs) 1.95 or later, and the HackRF library:
 
