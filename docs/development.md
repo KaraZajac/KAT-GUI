@@ -100,6 +100,9 @@ hand it builds them as a trial, which publishes nothing:
 gh workflow run release.yml
 ```
 
+On Linux and macOS it also opens the window, and keeps a picture of it with the run. Windows on GitHub's machines has no
+OpenGL, so there it only asks for the version. (With Mesa's `opengl32.dll` beside it, it was seen to run there.)
+
 A release:
 
 1. Set the version in `crates/kat-gui/Cargo.toml`, run `cargo check` so that `Cargo.lock` has it too, and give *Unreleased*

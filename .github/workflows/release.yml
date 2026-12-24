@@ -127,6 +127,32 @@ jobs:
           "$said"
           if (-not $said.StartsWith("kat-gui ")) { exit 1 }
 
+      # Asking for the version opens no window. What it looks like is kept with the run.
+      - name: Check that the window opens (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get install -y --no-install-recommends xvfb libgl1-mesa-dri libegl1 libxkbcommon-x11-0 libxcursor1 libxi6 libxrandr2 imagemagick
+          xvfb-run -a -s "-screen 0 1440x900x24" bash -c '
+            "dist/$NAME/kat-gui" & pid=$!
+            sleep 12
+            import -window root window.png
+            kill $pid'
+
+      - name: Check that the window opens (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          "dist/$NAME/kat-gui" & pid=$!
+          sleep 15
+          screencapture -x window.png
+          kill $pid
+
+      - name: Keep the picture of the window
+        if: always() && runner.os != 'Windows'
+        uses: actions/upload-artifact@v7
+        with:
+          name: window-${{ matrix.target }}
+          path: window.png
+
       - name: Keep the files with the run
         if: env.TAG == ''
         uses: actions/upload-artifact@v7
