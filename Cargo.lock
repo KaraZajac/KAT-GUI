@@ -186,7 +186,7 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "parking_lot",
  "percent-encoding",
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
  "wl-clipboard-rs",
  "x11rb",
 ]
@@ -1175,7 +1175,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e35d6e78f4cebb90e51d543db8fe41528851d6deeef6ef21ebd4bfdc1e784776"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -2003,8 +2003,8 @@ dependencies = [
 
 [[package]]
 name = "kat-core"
-version = "1.7.0"
-source = "git+https://github.com/KaraZajac/kat-core?tag=v1.7.0#b69772e81884be41d14ff81ee0edcccb4d522741"
+version = "1.8.0"
+source = "git+https://github.com/KaraZajac/kat-core?tag=v1.8.0#3b6f32ae33a2d0432cdd539e7ba4963d3c0d7d14"
 dependencies = [
  "anyhow",
  "bytemuck",
@@ -2037,8 +2037,8 @@ dependencies = [
 
 [[package]]
 name = "kat-radio"
-version = "1.7.0"
-source = "git+https://github.com/KaraZajac/kat-core?tag=v1.7.0#b69772e81884be41d14ff81ee0edcccb4d522741"
+version = "1.8.0"
+source = "git+https://github.com/KaraZajac/kat-core?tag=v1.8.0#3b6f32ae33a2d0432cdd539e7ba4963d3c0d7d14"
 dependencies = [
  "anyhow",
  "chrono",
@@ -2109,7 +2109,7 @@ checksum = "8cccbe505377e09edd634cc071be482879f2a2c6e8503a71693da34dba924308"
 [[package]]
 name = "libhackrf"
 version = "0.1.1"
-source = "git+https://github.com/KaraZajac/kat-core?tag=v1.7.0#b69772e81884be41d14ff81ee0edcccb4d522741"
+source = "git+https://github.com/KaraZajac/kat-core?tag=v1.8.0#3b6f32ae33a2d0432cdd539e7ba4963d3c0d7d14"
 dependencies = [
  "num-complex",
 ]
@@ -3281,7 +3281,7 @@ dependencies = [
 [[package]]
 name = "rtl-sdr-rs"
 version = "0.3.1"
-source = "git+https://github.com/KaraZajac/kat-core?tag=v1.7.0#b69772e81884be41d14ff81ee0edcccb4d522741"
+source = "git+https://github.com/KaraZajac/kat-core?tag=v1.8.0#3b6f32ae33a2d0432cdd539e7ba4963d3c0d7d14"
 dependencies = [
  "byteorder",
  "log",
@@ -3706,7 +3706,7 @@ dependencies = [
  "getrandom 0.4.4",
  "once_cell",
  "rustix 1.1.7",
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -4589,7 +4589,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]

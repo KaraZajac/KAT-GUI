@@ -28,6 +28,8 @@ All notable changes to KAT-GUI are documented here.
   The next code goes on from the newest press recorded, or from the last code sent, which is remembered when KAT-GUI is
   closed. Keys that were saved without their signal can be sent too.
 - **New remote**: a remote for a gate, a garage door or a barrier is made, saved as a Flipper key file, and sent.
+- Peugeot / Citroën (PSA) presses KAT could not decrypt are read when the recording is opened, by searching the remote's
+  key once and reading its other presses at once (desktop KAT's `autobf`), so they show their button and counter.
 - **Recover key**: the key of a remote KAT does not have — HiTag2 (Fiat V1, Renault V1, Fiat V2), KeeLoq magic serial,
   Jaguar Land Rover or FAAC SLH — is found from several presses, on the graphics card or else every core, saved in the
   key folder, and the recording then decodes and sends. The search shows its progress and can be stopped.

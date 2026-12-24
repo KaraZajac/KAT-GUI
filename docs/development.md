@@ -31,7 +31,7 @@ In `crates/kat-gui/src`:
 | `library.rs` | Remotes: every remote that was heard, those that are kept, their cars, and importing recordings |
 | `keep.rs` | The window that saves one press to a file of its own |
 | `lanes.rs`, `wave.rs`, `time.rs`, `theme.rs` | What all screens share: lanes, the carrier's line, the stretch of time on screen, colours and fonts |
-| `doc.rs`, `notes.rs` | An open recording and how it is being looked at; what the user writes about it |
+| `doc.rs`, `notes.rs` | An open recording and how it is being looked at (`decrypt_psa` searches a Peugeot / Citroën remote's key on open and reads its presses); what the user writes about it |
 | `app.rs` | Which recordings are open, which screen is shown, opening files |
 
 ## Tests

@@ -2656,3 +2656,20 @@ fn shots() {
         shot(&mut h, "welcome");
     }
 }
+
+/// Peugeot / Citroën (PSA) presses that KAT could not decrypt are read once the key is found, as desktop KAT does on its
+/// own: the remote is searched once and its other presses are read at once, so each shows its button and counter.
+#[test]
+fn psa_presses_show_their_button_and_counter() {
+    let Some(file) = library("psa/delphi_remote_lock_x10.sub") else { return };
+    let mut h = start(vec![file], None);
+    let rec = h.state().docs[0].rec.clone();
+    let psa: Vec<_> = rec.frames.iter().filter(|f| f.protocol == "PSA").collect();
+    assert!(psa.len() >= 10, "ten Lock presses of one remote");
+    // Every one is decrypted: one search, then its siblings for free.
+    assert!(psa.iter().all(|f| f.signal.serial == Some(0x725335) && f.signal.counter.is_some() && f.check == Some(true)), "all decrypted");
+    assert!(psa.iter().all(|f| f.button_label() == "Lock"), "the button shows");
+    // The press on screen shows it too.
+    click(&mut h, "Press 1: Lock");
+    assert!(says(&h, "725335").is_some() && h.state().docs[0].rec.press_frame(0).unwrap().counter().is_some());
+}

@@ -62,7 +62,8 @@ pub fn load(path: &Path, notes_dir: Option<&Path>, set: Option<IqSettings>) -> R
     let id: String = hash.finalize().iter().map(|b| format!("{b:02x}")).collect();
     let mut notes = notes_dir.map(|d| Notes::load(d, &id)).unwrap_or_default();
     notes.iq = set.or(notes.iq);
-    let rec = open_as(path, notes.iq)?;
+    let mut rec = open_as(path, notes.iq)?;
+    decrypt_psa(&mut rec);
     let parts = parts::parts(&rec);
     let remotes = Some(remotes_in(&rec, &id, &parts));
     let saved = if rec.kind == Kind::Key { saved_key(path) } else { None };
@@ -77,6 +78,49 @@ fn saved_key(path: &Path) -> Option<Capture> {
     match flipper::read_sub(path).ok()? {
         flipper::SubContent::Key(key) => flipper::capture_from_key(&key, &ProtocolRegistry::new(), 0).ok(),
         flipper::SubContent::Raw(_) => None,
+    }
+}
+
+/// Decrypt the Peugeot / Citroën (PSA) presses in a recording, as desktop KAT's `autobf` does: a frame KAT could not
+/// decrypt (a TEA frame with no serial) gets ProtoPirate's key search, and once a remote's key is found its other presses
+/// are read at once ([`kat_core::protocols::psa_tea_decrypt_with_serial`]). The frame then shows its serial, button and
+/// counter. The search is a fraction of a second per remote and runs here, off the interface's thread (in [`load`]).
+fn decrypt_psa(rec: &mut Recording) {
+    use kat_core::protocols::{self, DecodedSignal, PsaFields};
+    // Serials already known, to read a remote's other presses for free.
+    let mut serials: Vec<u32> = rec.frames.iter().filter(|f| f.protocol == "PSA").filter_map(|f| f.signal.serial).collect();
+    let fields_to_signal = |from: &DecodedSignal, f: PsaFields| DecodedSignal {
+        serial: Some(f.serial),
+        button: Some(f.button),
+        // PSA counters are up to 28 bits; the capture keeps the low 16, as the decoder does.
+        counter: Some(f.counter as u16),
+        crc_valid: true,
+        encoder_capable: true,
+        protocol_display_name: None,
+        ..from.clone()
+    };
+    for i in 0..rec.frames.len() {
+        let s = &rec.frames[i].signal;
+        if !protocols::psa_needs_key_search(&rec.frames[i].protocol, s.serial, s.data, s.extra) {
+            continue;
+        }
+        let (data, extra) = (s.data, s.extra.unwrap_or(0));
+        let decoded = serials
+            .iter()
+            .find_map(|&serial| protocols::psa_tea_decrypt_with_serial(data, extra as u32, serial).map(|(f, _)| fields_to_signal(s, f)))
+            .or_else(|| match protocols::psa_recover_key(data, extra, &protocols::PsaBruteForceControl::default()) {
+                protocols::PsaBruteForceOutcome::Found(hit) => Some(protocols::psa_with_recovered_fields(s, &hit)),
+                _ => None,
+            });
+        if let Some(sig) = decoded {
+            if let Some(serial) = sig.serial.filter(|serial| !serials.contains(serial)) {
+                serials.push(serial);
+            }
+            let f = &mut rec.frames[i];
+            f.button = protocols::frame_button_name(&f.protocol, &sig);
+            f.check = protocols::check_of(&f.protocol, &sig);
+            f.signal = sig;
+        }
     }
 }
 

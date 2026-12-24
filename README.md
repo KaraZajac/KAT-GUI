@@ -127,6 +127,9 @@ you press a send button on this screen.
 
 ![The Remotes screen: a car key's presses by button and counter, and its frames lined up](docs/images/remotes-mocha.png)
 
+A Peugeot or Citroën (PSA) press that KAT cannot decrypt on its own is read by searching the remote's key, once per remote,
+when the recording is opened — so its button and counter show, as in KAT. The key is not kept.
+
 **Protocols** says what KAT knows of each protocol it reads, more than 170 of them.
 
 - Where its remotes send, how, with what kind of code, which buttons they have, whether KAT checks a checksum, and
@@ -210,8 +213,7 @@ install -Dm644 crates/kat-gui/assets/kat-gui.desktop ~/.local/share/applications
 
 ## Planned
 
-What KAT does and KAT-GUI does not yet: hopping between frequencies, the automatic Peugeot / Citroën (PSA) key search that
-runs in the background, and telling you about a new version. And more of what
+What KAT does and KAT-GUI does not yet: hopping between frequencies, and telling you about a new version. And more of what
 [KAT Mobile](https://github.com/KaraZajac/KAT-Mobile) does with IQ recordings.
 
 ## Security and legal disclaimer
