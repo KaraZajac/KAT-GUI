@@ -26,7 +26,8 @@ pub fn frame(painter: &Painter, p: &Palette, view: &View, rect: Rect, lanes: &[R
     let body = Rect::from_min_max(Pos2::new(names.right(), rect.top()), rect.max);
     let marks = painter.with_clip_rect(body);
     let (times, step) = ticks(view, ((body.width() / 105.0) as usize).max(2));
-    for t in times {
+    // (What is heard begins at 0, wherever the view does.)
+    for t in times.into_iter().filter(|t| *t >= 0.0) {
         let x = view.x(t, body);
         marks.vline(x, body.y_range(), line);
         marks.text(Pos2::new(x + 6.0, body.top() + RULER / 2.0), Align2::LEFT_CENTER, place(t, step), mono(11.0), p.subtext);
@@ -186,6 +187,12 @@ pub fn mhz(hz: f64, step: f64) -> String {
     format!("{:.decimals$}", hz / 1e6)
 }
 
+/// A mark on the scale of `band`. While a radio hops the band lies around 0, the frequency it is on.
+pub fn mark(band: &View, hz: f64, step: f64) -> String {
+    let plus = if band.start < 0.0 && hz > step / 2.0 { "+" } else { "" };
+    format!("{plus}{}", mhz(hz, step))
+}
+
 /// A spectrum's frequencies in MHz, marked at round steps beside its lane.
 pub fn frequencies(painter: &Painter, p: &Palette, band: &View, lane: Rect) {
     let (marks, step) = ticks(band, ((lane.height() / 44.0) as usize).max(2));
@@ -199,7 +206,7 @@ pub fn frequencies(painter: &Painter, p: &Palette, band: &View, lane: Rect) {
         if y - lane.top() < 38.0 {
             continue;
         }
-        painter.text(Pos2::new(lane.left() - 10.0, y), Align2::RIGHT_CENTER, mhz(hz, step), mono(11.0), p.subtext);
+        painter.text(Pos2::new(lane.left() - 10.0, y), Align2::RIGHT_CENTER, mark(band, hz, step), mono(11.0), p.subtext);
     }
 }
 
@@ -213,6 +220,14 @@ pub fn between(painter: &Painter, p: &Palette, area: Rect, low: f32, high: f32) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Frequencies as they are, and around the one a hopping radio is on.
+    #[test]
+    fn a_scale_says_on_which_side_it_is() {
+        let around = View { start: -1_250_000.0, width: 2_000_000.0 };
+        assert_eq!([-5e5, 0.0, 5e5].map(|hz| mark(&around, hz, 5e5)), ["-0.5", "0.0", "+0.5"]);
+        assert_eq!(mark(&band(433_670_000, 2_000_000), 433_900_000.0, 1e5), "433.9");
+    }
 
     #[test]
     fn a_band_runs_up_its_lane() {

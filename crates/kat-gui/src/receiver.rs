@@ -10,7 +10,8 @@ use eframe::egui::{self, Align2, Button, ComboBox, Margin, Pos2, Rect, RichText,
 use kat_core::capture::{BurstIq, RfModulation};
 use kat_core::radio::dsp::IqFormat;
 use kat_core::radio::iq_file::parse_frequency_arg;
-use kat_radio::hopper::{format_mhz, parse_frequency_list};
+use kat_radio::hopper::{fob_not_heard, format_mhz, parse_frequency_list, DEFAULT_HOP_FREQUENCIES};
+use kat_radio::rx::heard_range;
 use kat_core::recording::Recording;
 use kat_core::spectrum::{trace, Trace};
 use kat_radio::devices::RadioKind;
@@ -196,7 +197,8 @@ pub fn tabs(ui: &mut Ui, radios: &mut Radios, p: &Palette) {
             let (on, state) = (radios.is_front(i), u.state());
             // (A recording that is played has a long name.)
             let name: String = u.name().chars().take(22).collect();
-            let text = format!("     {}  {name}", mhz(u.radio.frequency()));
+            let place = if u.radio.hops() { "Hopping".to_string() } else { mhz(u.radio.frequency()) };
+            let text = format!("     {place}  {name}");
             let fill = if on { p.tint(p.mauve, 0.26) } else { p.base };
             let button = ui.add(Button::new(RichText::new(text).font(bold(14.0))).fill(fill).stroke(Stroke::new(1.0, if on { p.mauve } else { p.surface1 })));
             button.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, format!("Radio {}: {}", i + 1, u.name())));
@@ -273,15 +275,19 @@ fn about(ui: &mut Ui, radio: &mut Radio, sight: &mut Sight, p: &Palette, into: O
         }
         let choice = radio.choice();
         let kind = choice.as_ref().and_then(Choice::kind);
+        let (can_hop, hops) = (choice.as_ref().is_some_and(Choice::can_hop), radio.hops());
         if matches!(choice, Some(Choice::Playback(_))) {
             ui.add(egui::Label::new(RichText::new("Played as if a radio heard it.").color(p.subtext)).wrap());
         } else {
-            frequency(ui, &mut radio.tuning, sight, p);
+            frequency(ui, &mut radio.tuning, sight, p, hops);
+            if can_hop && !hops {
+                not_heard(ui, p, &[radio.tuning.frequency]);
+            }
         }
         demodulation(ui, &mut radio.tuning, p);
         gains(ui, &mut radio.tuning, p, kind);
-        if !matches!(choice, Some(Choice::Playback(_))) {
-            hopping(ui, &mut radio.tuning, sight, p, kind);
+        if can_hop {
+            hopping(ui, &mut radio.tuning, sight, p, recording.is_some());
         }
         if waterfall {
             for (name, value) in [("Brightness", &mut sight.brightness), ("Contrast", &mut sight.contrast)] {
@@ -318,6 +324,7 @@ fn about(ui: &mut Ui, radio: &mut Radio, sight: &mut Sight, p: &Palette, into: O
         let why_not = match (state, radio.choice()) {
             (State::On, Some(Choice::Playback(_))) => Some("This is a recording already"),
             (State::On, _) if !samples => Some("This radio gives no raw samples"),
+            (State::On, _) if radio.hops() => Some("Stop hopping first. A recording has one frequency"),
             (State::On, _) if into.is_some() => None,
             _ => Some("Start the radio first"),
         };
@@ -452,16 +459,20 @@ pub fn mhz(hz: u32) -> String {
     text[..keep].to_string()
 }
 
-fn frequency(ui: &mut Ui, t: &mut Tuning, sight: &mut Sight, p: &Palette) {
+/// The one frequency to listen to. Choosing one ends hopping (`hops`), and until then none is lit.
+fn frequency(ui: &mut Ui, t: &mut Tuning, sight: &mut Sight, p: &Palette, hops: bool) {
     let label = ui.label(RichText::new("Frequency, MHz").color(p.subtext));
     let mut text = sight.typed.clone().unwrap_or_else(|| mhz(t.frequency));
-    let edit = egui::TextEdit::singleline(&mut text).font(mono_bold(24.0)).margin(Margin::symmetric(12, 6)).desired_width(f32::INFINITY);
+    let color = if hops && sight.typed.is_none() { p.subtext } else { p.text };
+    let edit = egui::TextEdit::singleline(&mut text).font(mono_bold(24.0)).text_color(color).margin(Margin::symmetric(12, 6)).desired_width(f32::INFINITY);
     let response = ui.add(edit).labelled_by(label.id);
     if response.has_focus() || response.changed() {
         sight.typed = Some(text.clone());
     }
     if response.lost_focus() {
-        if let Some(hz) = parse_frequency_arg(&text.replace(',', ".")) {
+        // (Only looking into the field chooses nothing.)
+        let chosen = ui.input(|i| i.key_pressed(egui::Key::Enter)) || text != mhz(t.frequency);
+        if let Some(hz) = parse_frequency_arg(&text.replace(',', ".")).filter(|_| chosen) {
             (t.frequency, t.hop) = (hz, false);
         }
         sight.typed = None;
@@ -471,7 +482,7 @@ fn frequency(ui: &mut Ui, t: &mut Tuning, sight: &mut Sight, p: &Palette) {
     for row in FREQUENCIES.chunks(3) {
         ui.horizontal(|ui| {
             for &hz in row {
-                let on = t.frequency == hz;
+                let on = t.frequency == hz && !hops;
                 let button = Button::new(RichText::new(mhz(hz)).font(mono(13.0))).min_size(egui::vec2(width, 0.0));
                 if ui.add(button.fill(if on { p.tint(p.mauve, 0.26) } else { p.base }).stroke(Stroke::new(1.0, if on { p.mauve } else { p.surface1 }))).clicked() {
                     (t.frequency, t.hop, sight.typed) = (hz, false, None);
@@ -497,28 +508,28 @@ fn demodulation(ui: &mut Ui, t: &mut Tuning, p: &Palette) {
     });
 }
 
-/// Whether a radio of this kind hops (the SDRs do; a Flipper restarts its receiver for each frequency, so it does not).
-fn can_hop(kind: Option<RadioKind>) -> bool {
-    matches!(kind, Some(RadioKind::HackRf | RadioKind::RtlSdr | RadioKind::Soapy))
+/// Say so when a frequency that remotes use lies near the ones listened to, and none of them hears it: 433 is 433.000 MHz,
+/// and a remote on 433.92 is out of its reach.
+fn not_heard(ui: &mut Ui, p: &Palette, targets: &[u32]) {
+    static HEARD: std::sync::OnceLock<(f64, f64)> = std::sync::OnceLock::new();
+    // Of a HackRF, which hears the least of the band.
+    let heard = *HEARD.get_or_init(|| heard_range(2_000_000));
+    if let Some((fob, target)) = fob_not_heard(targets, heard) {
+        warning(ui, p, &format!("A remote on {} MHz is not heard on {} MHz. Use {} instead.", format_mhz(fob), mhz(target), format_mhz(fob)));
+    }
 }
 
-/// The hop controls: a switch, and when it is on the list of frequencies and how long to wait on a quiet one. Only a
-/// radio that hops shows them.
-fn hopping(ui: &mut Ui, t: &mut Tuning, sight: &mut Sight, p: &Palette, kind: Option<RadioKind>) {
-    if !can_hop(kind) {
-        return;
-    }
-    let mut hop = t.hop;
-    ui.checkbox(&mut hop, "Hop over frequencies").on_hover_text("Listen on several frequencies in turn, holding on one while a signal is on the air");
-    if hop != t.hop {
-        // Switching on with too short a list uses the default one.
-        if hop && t.hop_frequencies.len() < 2 {
-            t.hop_frequencies = kat_radio::hopper::DEFAULT_HOP_FREQUENCIES.to_vec();
-        }
-        t.hop = hop;
-    }
+/// The hop controls: a switch, and when it is on the list of frequencies and how long to wait on a quiet one.
+fn hopping(ui: &mut Ui, t: &mut Tuning, sight: &mut Sight, p: &Palette, recording: bool) {
+    let was = t.hop;
+    let switch = ui.add_enabled(!recording, egui::Checkbox::new(&mut t.hop, "Hop over frequencies"));
+    switch.on_hover_text("Listen on several frequencies in turn. It stays on one while a signal is on the air, and a while after a remote was read").on_disabled_hover_text("Stop recording first. A recording has one frequency");
     if !t.hop {
         return;
+    }
+    // Switched on with too short a list: the usual one.
+    if !was && t.hop_frequencies.len() < 2 {
+        t.hop_frequencies = DEFAULT_HOP_FREQUENCIES.to_vec();
     }
     let label = ui.label(RichText::new("Over, MHz").color(p.subtext));
     let mut text = sight.hops.clone().unwrap_or_else(|| t.hop_frequencies.iter().map(|&f| format_mhz(f)).collect::<Vec<_>>().join(", "));
@@ -535,6 +546,7 @@ fn hopping(ui: &mut Ui, t: &mut Tuning, sight: &mut Sight, p: &Palette, kind: Op
         }
         sight.hops = None;
     }
+    not_heard(ui, p, &t.hop_frequencies);
     ui.horizontal(|ui| {
         let label = ui.label(RichText::new("On a quiet one").color(p.subtext));
         let mut ms = t.hop_dwell_ms as i32;

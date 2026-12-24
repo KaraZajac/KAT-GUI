@@ -66,6 +66,9 @@ KAT_GUI_SHOTS=/tmp/shots cargo test shots_of_recovery -- --ignored
 cargo test a_jlr_key_is_recovered_and_applied -- --ignored --nocapture
 # Import a folder of recordings into Remotes, and what it finds
 KAT_OPEN=/path/to/folder cargo test --release a_whole_library -- --ignored --nocapture
+# Hopping, as it is drawn, with samples made up here; and with the radio that is plugged in (it only listens)
+KAT_GUI_SHOTS=/tmp/shots cargo test shots_of_hopping -- --ignored
+cargo test a_real_radio_hops -- --ignored --nocapture
 # How long one drawing of each screen takes with a recording
 KAT_OPEN=/path/to/recording.sub cargo test frame_times -- --ignored --nocapture
 # Listen with the radio that is plugged in: two frequencies, a recording, and whether samples are lost

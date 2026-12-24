@@ -50,7 +50,7 @@ impl View {
     }
 }
 
-/// Times to mark on a ruler, at most `most` of them, and the step between them (µs).
+/// Places to mark on a ruler, at most `most` of them, and the step between them (µs, or Hz).
 pub fn ticks(view: &View, most: usize) -> (Vec<f64>, f64) {
     let mut step = 10.0;
     'found: loop {
@@ -62,7 +62,7 @@ pub fn ticks(view: &View, most: usize) -> (Vec<f64>, f64) {
         }
         step *= 10.0;
     }
-    let first = (view.start / step).ceil() as u64;
+    let first = (view.start / step).ceil() as i64;
     let marks = (first..).map(|i| i as f64 * step).take_while(|t| *t <= view.end()).collect();
     (marks, step)
 }
@@ -128,6 +128,8 @@ mod tests {
         assert_eq!(place(1_500_000.0, 5e5), "1.5 s");
         assert_eq!(place(250.0, 50.0), "0.25 ms");
         assert_eq!((length(259.0), length(17_000.0), length(1.5e6)), ("259 µs".into(), "17.0 ms".into(), "1.50 s".into()));
+        // The band around the frequency of a radio that hops.
+        assert_eq!(ticks(&View { start: -1_250_000.0, width: 2_000_000.0 }, 4), (vec![-1e6, -5e5, 0.0, 5e5], 5e5));
         for width in [400.0, 3e3, 7e4, 1e6, 3e7, 6e8] {
             let (t, _) = ticks(&View { start: 0.0, width }, 8);
             assert!((3..=9).contains(&t.len()), "{width}: {}", t.len());

@@ -99,8 +99,7 @@ fn head(ui: &mut Ui, u: &Unit, on: bool, p: &Palette) -> bool {
     let many = if presses == 1 { "1 press".to_string() } else { format!("{presses} presses") };
     let end = painter.text(rect.right_center() - egui::vec2(16.0, 0.0), Align2::RIGHT_CENTER, many, text(13.0), p.subtext).left();
     let painter = painter.with_clip_rect(rect.with_max_x(end - 10.0));
-    let words = format!("{} MHz", receiver::mhz(u.radio.frequency()));
-    let next = painter.text(rect.left_center() + egui::vec2(34.0, 0.0), Align2::LEFT_CENTER, words, crate::theme::mono_bold(14.0), p.text).right();
+    let next = painter.text(rect.left_center() + egui::vec2(34.0, 0.0), Align2::LEFT_CENTER, u.radio.place(), crate::theme::mono_bold(14.0), p.text).right();
     let name = if state == State::Off { format!("{name}, stopped") } else { name };
     painter.text(Pos2::new(next + 14.0, rect.center().y), Align2::LEFT_CENTER, name, text(14.0), p.subtext);
     response.clicked()
@@ -114,8 +113,7 @@ fn tools(ui: &mut Ui, radios: &mut Radios, p: &Palette) {
                 let radio = &radios.front().radio;
                 let rate = radio.shared().air.rows.as_ref().filter(|r| r.count > 0).map(|r| r.rate);
                 let wide = rate.map_or(String::new(), |rate| format!(", {} wide", lanes::width(f64::from(rate))));
-                let hop = if radio.tuning.hop { " · hopping" } else { "" };
-                ui.label(RichText::new(format!("{:.3} MHz{wide}{hop}", f64::from(radio.frequency()) / 1e6)).font(bold(16.0)));
+                ui.label(RichText::new(format!("{}{wide}", radio.place())).font(bold(16.0)));
             }
             // (Of several each has a line of its own below.)
             receiver::add(ui, radios);
@@ -186,9 +184,9 @@ fn lanes(ui: &mut Ui, air: &Air, sight: &mut Sight, library: &Library, p: &Palet
     }
     match (&air.rows, samples) {
         (Some(spectrum), true) if spectrum.count > 0 => {
-            lanes::name(&painter, p, picture, "Spectrum", "MHz");
+            lanes::name(&painter, p, picture, "Spectrum", if spectrum.hops { "± MHz" } else { "MHz" });
             let area = inside(picture).shrink2(egui::vec2(0.0, 1.0));
-            let band = lanes::band(spectrum.row(spectrum.count - 1).0.centre_hz, spectrum.rate);
+            let band = spectrum.band();
             sight.fall.update(ui.ctx(), spectrum, sight.look(flavour));
             sight.fall.paint(&draw, spectrum, area, view, &band, false);
             lanes::frequencies(&painter, p, &band, area);
@@ -198,8 +196,9 @@ fn lanes(ui: &mut Ui, air: &Air, sight: &mut Sight, library: &Library, p: &Palet
             }
             let pointer = ui.interact(area, ui.scope_id().with("spectrum"), Sense::hover()).on_hover_cursor(CursorIcon::Crosshair);
             if let Some(at) = pointer.hover_pos() {
-                let hz = lanes::frequency_at(&band, area, at.y);
-                lanes::pointed(&draw, p, at + egui::vec2(12.0, 12.0), body, format!("{:.3} MHz at {}", hz / 1e6, seconds(view.time(at.x, body))));
+                let us = view.time(at.x, body);
+                let hz = lanes::frequency_at(&band, area, at.y) + spectrum.zero_at(us);
+                lanes::pointed(&draw, p, at + egui::vec2(12.0, 12.0), body, format!("{:.3} MHz at {}", hz / 1e6, seconds(us)));
             }
         }
         (_, false) if air.now_us > 0 => {

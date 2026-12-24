@@ -32,6 +32,7 @@ pub fn show(ui: &mut Ui, radios: &mut Radios, p: &Palette, flavour: Flavour, int
             });
         }
         let Unit { radio, sight, .. } = radios.front_mut();
+        let listens = radio.place();
         let s = radio.shared();
         let on = s.state == State::On;
         let passed = f64::from(ui.input(|i| i.stable_dt).min(0.2));
@@ -41,17 +42,23 @@ pub fn show(ui: &mut Ui, radios: &mut Radios, p: &Palette, flavour: Flavour, int
             ui.painter().text(ui.available_rect_before_wrap().center(), Align2::CENTER_CENTER, words, text(16.0), p.subtext);
             return;
         };
-        let whole = lanes::band(rows.row(rows.count - 1).0.centre_hz, rows.rate);
+        let whole = rows.band();
         let width = whole.width / sight.zoom;
+        // The radio has been tuned to somewhere else: what is asked for is an eighth of the band above its middle.
+        if !(whole.start..whole.end()).contains(&sight.middle) {
+            sight.middle = whole.middle() + whole.width / 8.0;
+        }
         let middle = if sight.zoom > 1.0 { sight.middle.clamp(whole.start + width / 2.0, whole.end() - width / 2.0) } else { whole.middle() };
         let band = View { start: middle - width / 2.0, width };
-        let pointed = tools(ui, sight, p, &whole, &band);
+        let place = if rows.hops { listens } else { format!("{:.3} MHz", band.middle() / 1e6) };
+        let pointed = tools(ui, sight, p, &whole, &place);
         let (chart, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), CHART), Sense::hover());
         draw_chart(ui, sight, p, rows, &band, chart);
         let (axis, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), AXIS), Sense::hover());
         draw_axis(ui, p, &band, axis);
         // The frequency that was asked for: a radio is tuned beside it.
-        if let Some(hz) = s.air.tuned_hz.map(f64::from).filter(|hz| (band.start..band.end()).contains(hz)) {
+        let asked = s.air.tuned_hz.map(|hz| if rows.hops { 0.0 } else { f64::from(hz) });
+        if let Some(hz) = asked.filter(|hz| (band.start..band.end()).contains(hz)) {
             let at = Pos2::new(band.x(hz, axis), axis.top());
             let tip = [at, at + egui::vec2(-5.0, 7.0), at + egui::vec2(5.0, 7.0)];
             ui.painter().add(Shape::convex_polygon(tip.to_vec(), p.mauve, Stroke::NONE));
@@ -63,15 +70,16 @@ pub fn show(ui: &mut Ui, radios: &mut Radios, p: &Palette, flavour: Flavour, int
         let painter = ui.painter_at(rect);
         sight.fall.paint(&painter, rows, rect, &time, &band, true);
         let hz = |x: f32| band.time(x, rect);
-        let over = marks(ui, &painter, p, sight, s.air.live.recording(), &time, &band, rect, &mut go);
+        let over = marks(ui, &painter, p, sight, s.air.live.recording(), rows, &time, &band, rect, &mut go);
         if let Some(at) = response.hover_pos().filter(|_| !over) {
             let line = Stroke::new(1.0, p.text.gamma_multiply(0.5));
             painter.vline(at.x, rect.y_range(), line);
             painter.hline(rect.x_range(), at.y, line);
             let ago = f64::from((at.y - rect.top()) / rect.height()) * sight.window;
-            ui.ctx().data_mut(|d| d.insert_temp(pointed, format!("{:.4} MHz, {ago:.1} s ago", hz(at.x) / 1e6)));
+            let there = hz(at.x) + rows.zero_at(time.end() - ago * 1e6);
+            ui.ctx().data_mut(|d| d.insert_temp(pointed, format!("{:.4} MHz, {ago:.1} s ago", there / 1e6)));
             if response.double_clicked() {
-                tune = Some((hz(at.x) / 1_000.0).round() as u32 * 1_000);
+                tune = Some((there / 1_000.0).round() as u32 * 1_000);
             } else if response.clicked() && sight.zoom > 1.0 {
                 sight.middle = hz(at.x);
             }
@@ -81,32 +89,28 @@ pub fn show(ui: &mut Ui, radios: &mut Radios, p: &Palette, flavour: Flavour, int
     });
     if let Some(hz) = tune {
         let radio = &mut radios.front_mut().radio;
-        radio.tuning.frequency = hz;
+        (radio.tuning.frequency, radio.tuning.hop) = (hz, false);
         radio.tuned();
     }
     go
 }
 
-/// The buttons over the chart; where the words about the place under the pointer are kept until they are
-/// drawn here.
-fn tools(ui: &mut Ui, sight: &mut Sight, p: &Palette, whole: &View, band: &View) -> egui::Id {
+/// The buttons over the chart, and which `place` in the band it shows; where the words about the place under the pointer
+/// are kept until they are drawn here.
+fn tools(ui: &mut Ui, sight: &mut Sight, p: &Palette, whole: &View, place: &str) -> egui::Id {
     let pointed = egui::Id::unique("fall-pointed");
     egui::Frame::new().inner_margin(Margin::symmetric(16, 10)).show(ui, |ui| {
         ui.spacing_mut().item_spacing.y = 6.0;
         ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new(format!("{:.3} MHz", band.middle() / 1e6)).font(bold(16.0)));
+            ui.label(RichText::new(place).font(bold(16.0)));
             egui::Frame::new().fill(p.crust).corner_radius(9.0).inner_margin(3.0).show(ui, |ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;
                 for zoom in ZOOMS {
                     let on = sight.zoom == zoom;
                     let button = Button::new(lanes::width(whole.width / zoom)).fill(if on { p.surface0 } else { p.crust }).stroke(Stroke::NONE);
                     if ui.add(button).on_hover_text("How much of the band is shown. Click in the waterfall to choose the middle").clicked() {
+                        // Closer to what is in the middle now, or to the frequency asked for.
                         if sight.zoom == 1.0 {
-                            sight.middle = 0.0;
-                        }
-                        // Closer to what is in the middle now, or to the frequency asked for: an eighth of the
-                        // band above its middle.
-                        if sight.middle == 0.0 {
                             sight.middle = whole.middle() + whole.width / 8.0;
                         }
                         sight.zoom = zoom;
@@ -134,7 +138,7 @@ fn draw_chart(ui: &Ui, sight: &Sight, p: &Palette, rows: &Rows, band: &View, rec
     for &db in &levels {
         painter.hline(rect.x_range(), y(db), Stroke::new(1.0, p.surface0));
     }
-    let row = lanes::band(rows.row(rows.count - 1).0.centre_hz, rows.rate);
+    let row = rows.band();
     let bin = |hz: f64| ((hz - row.start) / row.width * rows.bins as f64).max(0.0) as usize;
     let columns = rect.width().max(1.0) as usize;
     for (values, color, width, on) in [(&rows.floor, p.surface2, 1.2, sight.lines[2]), (&rows.peak, p.peach, 1.2, sight.lines[1]), (&rows.now, p.mauve, 1.7, sight.lines[0])] {
@@ -171,14 +175,14 @@ fn draw_axis(ui: &Ui, p: &Palette, band: &View, rect: Rect) {
         let x = band.x(hz, rect);
         painter.vline(x, rect.top()..=rect.top() + 5.0, Stroke::new(1.0, p.surface2));
         if x - rect.left() > 30.0 && rect.right() - x > 30.0 {
-            painter.text(Pos2::new(x, rect.center().y + 2.0), Align2::CENTER_CENTER, lanes::mhz(hz, step.min(1e5)), mono(12.0), p.subtext);
+            painter.text(Pos2::new(x, rect.center().y + 2.0), Align2::CENTER_CENTER, lanes::mark(band, hz, step.min(1e5)), mono(12.0), p.subtext);
         }
     }
 }
 
 /// A frame around each press that was read, and its name beside it. Whether the pointer is on a name.
 #[allow(clippy::too_many_arguments)]
-fn marks(ui: &Ui, painter: &egui::Painter, p: &Palette, sight: &mut Sight, rec: &Recording, time: &View, band: &View, rect: Rect, go: &mut Option<Go>) -> bool {
+fn marks(ui: &Ui, painter: &egui::Painter, p: &Palette, sight: &mut Sight, rec: &Recording, rows: &Rows, time: &View, band: &View, rect: Rect, go: &mut Option<Go>) -> bool {
     let y = |us: f64| rect.bottom() - ((us - time.start) / time.width) as f32 * rect.height();
     let mut over = false;
     // Names do not cover each other: from the newest down.
@@ -190,7 +194,7 @@ fn marks(ui: &Ui, painter: &egui::Painter, p: &Palette, sight: &mut Sight, rec: 
         let line = if on { p.mauve } else { p.surface2 };
         let (top, bottom) = (y(press.end_us as f64) - 4.0, y(press.start_us as f64) + 4.0);
         let burst = rec.press_copy(i).and_then(|n| rec.bursts.iter().find(|b| b.frame == Some(n)));
-        if let Some((b, hz)) = burst.and_then(|b| Some((b, f64::from(b.carrier_hz?)))) {
+        if let Some((b, hz)) = burst.and_then(|b| Some((b, f64::from(b.carrier_hz?) - rows.zero_at(b.start_us as f64)))) {
             let half = f64::from(b.deviation_hz.unwrap_or(0.0)) + 14_000.0;
             let r = Rect::from_x_y_ranges(band.x(hz - half, rect)..=band.x(hz + half, rect).max(band.x(hz - half, rect) + 12.0), top..=bottom);
             painter.rect_stroke(r, 6.0, Stroke::new(2.0, line), StrokeKind::Outside);

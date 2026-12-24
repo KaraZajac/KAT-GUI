@@ -2288,40 +2288,78 @@ fn shots_of_hopping() {
         click(&mut h, "Live");
         until(&mut h, "no radio", &|a| a.radio().shared().found.as_ref().is_some_and(|f| !f.is_empty()));
         click(&mut h, "Hop over frequencies");
-        h.run_steps(5);
+        // Eight seconds, with signals on 433.92 MHz and one on 868.35.
+        hopped(&mut h, &[315_000_000, 433_920_000, 868_350_000], 80, 49..52);
         shot(&mut h, &format!("hopping-{flavour}"));
+        click(&mut h, "Waterfall");
+        shot(&mut h, &format!("hopping-waterfall-{flavour}"));
     }
 }
 
-/// With a HackRF or an RTL-SDR plugged in: hopping cycles the frequencies. Run by hand (it opens the radio).
+/// With a HackRF or an RTL-SDR plugged in: it goes over the frequencies in turn, does not record while it does, and a
+/// recording ends when the radio is tuned to another frequency. It only listens.
 #[test]
 #[ignore]
 fn a_real_radio_hops() {
-    use kat_radio::devices::RadioKind;
-    let mut h = start_with(Start { radio: How::default(), ..Start::default() });
-    click(&mut h, "Live");
-    until(&mut h, "no radio", &|a| a.radio().shared().found.is_some());
-    if !h.state().radio().choice().and_then(|c| c.kind()).is_some_and(|k| matches!(k, RadioKind::HackRf | RadioKind::RtlSdr)) {
-        eprintln!("Skip: no HackRF or RTL-SDR plugged in");
-        return;
-    }
-    // Hop over three frequencies, then start receiving.
-    {
-        let t = &mut h.state_mut().radio_mut().tuning;
-        (t.hop, t.hop_frequencies, t.hop_dwell_ms) = (true, vec![315_000_000, 433_920_000, 868_350_000], 100);
-    }
+    let dir = temp("hopping");
+    let mut h = start_with(Start { recordings: Some(dir.clone()), ..Start::default() });
+    until(&mut h, "no radio found", &|a| a.radio().shared().found.is_some() && !a.radio().shared().looking);
+    println!("found {:?}", h.state().radio().choice().map(|c| c.name()));
+    assert!(h.state().radio().choice().is_some_and(|c| c.can_hop()), "a HackRF or an RTL-SDR is needed");
+    let run = |h: &mut Harness<'static, App>, ms: u64| {
+        let since = Instant::now();
+        while since.elapsed() < Duration::from_millis(ms) {
+            h.step();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+    let list = vec![315_000_000, 433_920_000, 868_350_000];
+    let t = &mut h.state_mut().radio_mut().tuning;
+    (t.hop, t.hop_frequencies) = (true, list.clone());
     click(&mut h, "Start");
-    until(&mut h, "it did not start", &|a| a.radio().shared().state == State::On);
-    // It retunes through the list within a few seconds.
-    let mut seen = std::collections::HashSet::new();
-    let since = Instant::now();
-    while seen.len() < 3 && since.elapsed() < Duration::from_secs(20) {
-        seen.insert(h.state().radio().frequency());
-        std::thread::sleep(Duration::from_millis(30));
-        h.step();
+    until(&mut h, "it did not start", &|a| a.radio().shared().state == State::On && a.radio().shared().air.now_us > 0);
+    let (mut seen, since) = (Vec::new(), Instant::now());
+    while seen.len() < 60 && since.elapsed() < Duration::from_secs(10) {
+        let at = h.state().radio().shared().air.tuned_hz;
+        if seen.last() != at.as_ref() {
+            seen.extend(at);
+        }
+        run(&mut h, 10);
     }
-    eprintln!("hopping visited {seen:?}");
-    assert!(seen.len() >= 2, "hopping should visit more than one frequency: {seen:?}");
+    println!("{} frequencies in {:.1} s", seen.len(), since.elapsed().as_secs_f64());
+    // In turn, and round again. (It starts where it is tuned to, and one can be missed between two looks.)
+    assert!(seen.len() > 30 && list.iter().all(|f| seen.iter().filter(|s| *s == f).count() > 8), "{seen:?}");
+    for name in ["hops-live-1", "hops-live-2", "hops-live-3"] {
+        run(&mut h, 70);
+        shot(&mut h, name);
+    }
+    click(&mut h, "Waterfall");
+    for name in ["hops-waterfall-1", "hops-waterfall-2"] {
+        run(&mut h, 170);
+        shot(&mut h, name);
+    }
+    // Asked for all the same, it is not recorded.
+    h.state().radio().record(dir.clone());
+    until(&mut h, "it does not say why", &|a| a.told().iter().any(|t| t.contains("a recording has one frequency")));
+    assert!(h.state().radio().shared().recording.is_none() && !dir.exists());
+    click(&mut h, "433.920");
+    until(&mut h, "it hops on", &|a| a.radio().shared().air.tuned_hz == Some(433_920_000));
+    click(&mut h, "Record IQ");
+    until(&mut h, "it did not record", &|a| a.radio().shared().recording.as_ref().is_some_and(|r| r.bytes > 4_000_000));
+    click(&mut h, "868.350");
+    until(&mut h, "the recording did not end", &|a| a.docs.len() == 1);
+    let doc = &h.state().docs[0];
+    println!("recorded {}, {:.1} s", doc.rec.name, doc.rec.length_us() as f64 / 1e6);
+    assert!(doc.rec.name.contains("433670000Hz") && doc.rec.length_us() > 900_000);
+    run(&mut h, 700);
+    {
+        let s = h.state().radio().shared();
+        assert!(s.air.tuned_hz == Some(868_350_000) && s.recording.is_none(), "{:?}", s.air.tuned_hz);
+    }
+    click(&mut h, "Stop");
+    until(&mut h, "it did not stop", &|a| a.radio().shared().state == State::Off);
+    drop(h);
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 /// An SDR can hop over frequencies: the switch and the list are on the receiver panel, and picking one frequency turns
@@ -2336,10 +2374,80 @@ fn an_sdr_hops_over_frequencies() {
     assert!(h.query_by_label("Hop over frequencies").is_some(), "the hop switch is shown for a HackRF");
     click(&mut h, "Hop over frequencies");
     assert!(h.state().radio().tuning.hop && h.state().radio().tuning.hop_plan().is_some_and(|p| p.frequencies.len() >= 2));
-    assert!(says(&h, "hopping").is_some(), "the header says it is hopping");
+    assert!(says(&h, "Hopping over 7 frequencies").is_some(), "the header says it is hopping");
+    // Looking into the frequency field and leaving it chooses nothing.
+    h.get_by_label("Frequency, MHz").focus();
+    h.run_steps(2);
+    h.get_by_label("Over, MHz").focus();
+    h.run_steps(3);
+    assert!(h.state().radio().tuning.hop, "still hopping");
+    // 433 is 433.000 MHz, where a remote on 433.92 is not heard.
+    assert!(says(&h, "is not heard on").is_none());
+    h.state_mut().radio_mut().tuning.hop_frequencies = vec![315_000_000, 433_000_000];
+    h.run_steps(3);
+    assert!(says(&h, "A remote on 433.92 MHz is not heard on 433.000 MHz").is_some());
     // Picking one frequency stops hopping.
     click(&mut h, "433.920");
     assert!(!h.state().radio().tuning.hop && h.state().radio().tuning.frequency == 433_920_000);
+    assert!(says(&h, "is not heard on").is_none() && says(&h, "Hopping").is_none());
+}
+
+/// Samples of a radio that is tuned to each of `on` in turn, a tenth of a second at a time: noise, and in the `loud` ones
+/// of these times a carrier where a remote on that frequency would be.
+fn hopped(h: &mut Harness<'static, App>, on: &[u32], times: usize, loud: std::ops::Range<usize>) {
+    use kat_core::radio::dsp::IqFormat;
+    const RATE: u32 = 2_000_000;
+    let mut tap = h.state().radio().pretend_to_hear(&h.ctx.clone(), on.len() > 1);
+    let (session, step) = (kat_radio::rx::new_session(), RATE as usize / 10);
+    let mut x = 0x2545_F491_4F6C_DD1Du64;
+    for n in 0..times {
+        let target = on[n % on.len()];
+        let bytes: Vec<u8> = (0..step)
+            .flat_map(|i| {
+                let noise = [0, 8].map(|k| {
+                    x ^= x << 13;
+                    x ^= x >> 7;
+                    x ^= x << 17;
+                    ((x >> (50 + k)) & 3) as f64 - 1.5
+                });
+                let turn = i as f64 * 250_000.0 / f64::from(RATE) * std::f64::consts::TAU;
+                let carrier = if loud.contains(&n) && i % 1_000 < 500 { 60.0 } else { 0.0 };
+                [(noise[0] + carrier * turn.cos()) as i8 as u8, (noise[1] + carrier * turn.sin()) as i8 as u8]
+            })
+            .collect();
+        tap(&kat_radio::rx::Samples { bytes: &bytes, format: IqFormat::Cs8, sample_rate: RATE, centre_hz: kat_radio::rx::lo_for(target, RATE), target_hz: target, session, at: (n * step) as u64 });
+    }
+    h.run_steps(3);
+}
+
+/// While it hops the picture stands still, and what was sent on any of the frequencies stays in it. What it hears is not
+/// recorded, as a recording has one frequency, and a recording that runs is not hopped away from.
+#[test]
+fn a_hopping_radio_is_shown_and_not_recorded() {
+    let dir = temp("hops");
+    let mut h = start_with(Start { recordings: Some(dir.clone()), radio: How { discover: pretended, ..How::default() }, ..Start::default() });
+    until(&mut h, "no radio found", &|a| a.radio().choice().is_some());
+    click(&mut h, "Hop over frequencies");
+    hopped(&mut h, &[315_000_000, 433_920_000, 868_350_000], 10, 4..5);
+    {
+        let s = h.state().radio().shared();
+        let rows = s.air.rows.as_ref().unwrap();
+        // The carrier, on 433.92 MHz: an eighth of the band above its middle, in the peaks still after five more hops.
+        let at = rows.bins * 5 / 8;
+        assert!(rows.peak[at - 2..at + 2].iter().any(|db| *db > rows.quiet_db() + 40.0), "the peak is gone");
+        assert_eq!((rows.band().start, rows.zero_at(450_000.0)), (-1_250_000.0, 433_920_000.0));
+    }
+    assert!(h.get_by_label("Record IQ").accesskit_node().is_disabled());
+    assert!(!h.get_by_label("Hop over frequencies").accesskit_node().is_disabled());
+    // Chosen on the waterfall, a frequency is the only one from then on.
+    click(&mut h, "Waterfall");
+    assert!(says(&h, "Hopping over 7 frequencies").is_some());
+    h.state_mut().radio_mut().tuning.hop = false;
+    h.run_steps(3);
+    assert!(!h.get_by_label("Record IQ").accesskit_node().is_disabled());
+    h.state().radio().shared().recording = Some(kat_radio::recorder::RecordingStatus { path: dir.join("x.cs8"), bytes: 1, dropped_buffers: 0 });
+    h.run_steps(3);
+    assert!(h.get_by_label("Hop over frequencies").accesskit_node().is_disabled());
 }
 
 /// Without a radio that can send, nothing is, and the screen says why. A recording that nothing reads the bits of can

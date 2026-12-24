@@ -5,6 +5,8 @@
 
 use crate::codes::Code;
 use crate::playback::Playback;
+use crate::receiver::mhz;
+use crate::time::View;
 use eframe::egui::Context;
 use kat_core::capture::{BurstIq, OnAir, RfModulation};
 use kat_core::radio::pipeline::IQ_GUARD_S;
@@ -14,7 +16,7 @@ use kat_core::radio::LevelDuration;
 use kat_core::recording::LiveRecording;
 use kat_core::spectrum::{LiveSpectrum, Row};
 use kat_radio::devices::{discover, kind_name, Discovery, FoundRadio, RadioKind};
-use kat_radio::hopper::{HopPlan, DEFAULT_DWELL_MS, DEFAULT_HOP_FREQUENCIES};
+use kat_radio::hopper::{HopPlan, DECODE_PAUSE_DWELLS, DEFAULT_DWELL_MS, DEFAULT_HOP_FREQUENCIES};
 use kat_radio::recorder::{recording_file_name, RecordingStatus, RecordingSummary};
 use kat_radio::rx::{lo_for, Samples, Tap};
 use kat_radio::{RadioChoice, RadioDevice, RadioEvent};
@@ -172,6 +174,11 @@ impl Choice {
             Choice::Playback(_) => None,
         }
     }
+
+    /// It can go over several frequencies in turn. (A Flipper would start its receiver anew for each.)
+    pub fn can_hop(&self) -> bool {
+        matches!(self.kind(), Some(RadioKind::HackRf | RadioKind::RtlSdr | RadioKind::Soapy))
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -192,6 +199,8 @@ pub struct RowAt {
     pub start_us: u64,
     pub end_us: u64,
     pub centre_hz: u32,
+    /// The frequency that was asked for: a radio is tuned beside it.
+    pub target_hz: u32,
     pub level_db: f32,
     pub clipped: f32,
 }
@@ -200,6 +209,9 @@ pub struct RowAt {
 pub struct Rows {
     pub bins: usize,
     pub rate: u32,
+    /// The radio hops. The screens then count frequencies from the one it is on, so that the rows of all of them lie
+    /// beside each other, and the picture stands still.
+    pub hops: bool,
     /// [`ROWS`] rows of `bins` levels ([`Rows::level`]), row `n` in place `n % ROWS`.
     data: Vec<u8>,
     at: Vec<RowAt>,
@@ -222,7 +234,7 @@ const STEP_DB: f32 = 0.6;
 impl Rows {
     fn new(bins: usize, rate: u32) -> Self {
         let none = || vec![LOWEST_DB; bins];
-        Self { bins, rate, data: vec![0; ROWS * bins], at: vec![RowAt::default(); ROWS], count: 0, learning: 0, now: none(), peak: none(), floor: none() }
+        Self { bins, rate, hops: false, data: vec![0; ROWS * bins], at: vec![RowAt::default(); ROWS], count: 0, learning: 0, now: none(), peak: none(), floor: none() }
     }
 
     /// The level a byte of [`Rows::row`] stands for.
@@ -238,6 +250,39 @@ impl Rows {
     pub fn row(&self, n: u64) -> (&RowAt, &[u8]) {
         let i = (n % ROWS as u64) as usize;
         (&self.at[i], &self.data[i * self.bins..(i + 1) * self.bins])
+    }
+
+    /// The first of the kept rows that ends after `us` on the time line.
+    pub fn first_after(&self, us: f64) -> u64 {
+        let std::ops::Range { start: mut a, end: mut b } = self.kept();
+        while a < b {
+            let mid = (a + b) / 2;
+            if (self.row(mid).0.end_us as f64) <= us {
+                a = mid + 1;
+            } else {
+                b = mid;
+            }
+        }
+        a
+    }
+
+    fn zero(&self, at: &RowAt) -> f64 {
+        if self.hops { f64::from(at.target_hz) } else { 0.0 }
+    }
+
+    /// What the screens count frequencies from at `us` on the time line (Hz): 0, or while the radio hops the one it was on.
+    pub fn zero_at(&self, us: f64) -> f64 {
+        self.zero(self.row(self.first_after(us).min(self.count.saturating_sub(1))).0)
+    }
+
+    /// Where a row begins, as the screens count frequencies.
+    pub fn lowest(&self, at: &RowAt) -> f64 {
+        f64::from(at.centre_hz) - f64::from(self.rate) / 2.0 - self.zero(at)
+    }
+
+    /// The band the newest row holds.
+    pub fn band(&self) -> View {
+        View { start: self.lowest(self.row(self.count.saturating_sub(1)).0), width: f64::from(self.rate) }
     }
 
     pub fn forget_peaks(&mut self) {
@@ -258,7 +303,7 @@ impl Rows {
     }
 
     fn push(&mut self, at: RowAt, db: &[f32]) {
-        let fresh = self.count == 0 || self.row(self.count - 1).0.centre_hz != at.centre_hz;
+        let fresh = self.count == 0 || !self.hops && self.row(self.count - 1).0.centre_hz != at.centre_hz;
         if fresh {
             self.now.copy_from_slice(db);
             self.floor.copy_from_slice(db);
@@ -305,6 +350,8 @@ pub struct Air {
     pub rows: Option<Rows>,
     /// The frequency the samples were tuned to.
     pub tuned_hz: Option<u32>,
+    /// The radio goes over several in turn.
+    hops: bool,
     pub close: VecDeque<Close>,
     /// The receive sessions, and where each starts on the time line.
     sessions: Vec<(u64, u64)>,
@@ -314,7 +361,7 @@ impl Air {
     fn new(frequency: u32) -> Self {
         let since = chrono::Local::now();
         let id = format!("live {}", since.format("%Y-%m-%d %H:%M:%S%.6f"));
-        Self { live: LiveRecording::new("Live", frequency), id, since, now_us: 0, now_at: Instant::now(), clock: vec![(0, since)], rows: None, tuned_hz: None, close: VecDeque::new(), sessions: Vec::new() }
+        Self { live: LiveRecording::new("Live", frequency), id, since, now_us: 0, now_at: Instant::now(), clock: vec![(0, since)], rows: None, tuned_hz: None, hops: false, close: VecDeque::new(), sessions: Vec::new() }
     }
 
     /// The time line goes on from where it stood.
@@ -370,8 +417,11 @@ impl Air {
             self.rows = Some(Rows::new(bins, s.sample_rate));
         }
         if let Some(kept) = &mut self.rows {
+            if std::mem::replace(&mut kept.hops, self.hops) != self.hops {
+                kept.learn_anew();
+            }
             for r in rows {
-                let at = RowAt { start_us: us(r.at), end_us: us(r.at + step as u64), centre_hz: s.centre_hz, level_db: r.level_db, clipped: r.clipped };
+                let at = RowAt { start_us: us(r.at), end_us: us(r.at + step as u64), centre_hz: s.centre_hz, target_hz: s.target_hz, level_db: r.level_db, clipped: r.clipped };
                 kept.push(at, &r.db);
             }
         }
@@ -402,6 +452,8 @@ pub struct Shared {
     /// The codes that have gone out, to be remembered.
     pub codes: Vec<Code>,
     demodulation: Demodulation,
+    /// A remote has just been read, and may be pressed again: a radio that hops stays where it is for a while.
+    stay: bool,
     /// Receiving ended on its own.
     ended: bool,
     /// How often radios have been looked for.
@@ -479,6 +531,7 @@ impl Radio {
             sent: Vec::new(),
             codes: Vec::new(),
             demodulation: tuning.demodulation,
+            stay: false,
             ended: false,
             searches: 0,
         }));
@@ -566,6 +619,19 @@ impl Radio {
         let played = matches!(self.choice(), Some(Choice::Playback(_)));
         let s = self.shared();
         s.air.tuned_hz.filter(|_| played || s.state == State::On).unwrap_or(self.tuning.frequency)
+    }
+
+    /// It goes over several frequencies in turn, or will.
+    pub fn hops(&self) -> bool {
+        self.tuning.hop_plan().is_some() && self.choice().is_some_and(|c| c.can_hop())
+    }
+
+    /// Where it listens, in a few words. (While it hops the frequency changes too fast to be read.)
+    pub fn place(&self) -> String {
+        match self.tuning.hop_plan().filter(|_| self.hops()) {
+            Some(plan) => format!("Hopping over {} frequencies", plan.frequencies.len()),
+            None => format!("{} MHz", mhz(self.frequency())),
+        }
     }
 
     /// Start receiving, or stop.
@@ -660,11 +726,22 @@ impl Radio {
     pub fn clear(&self) {
         let mut s = self.shared();
         let sessions = std::mem::take(&mut s.air.sessions);
-        s.air = Air::new(self.tuning.frequency);
+        s.air = Air { hops: s.air.hops, ..Air::new(self.tuning.frequency) };
         // The session that is running goes on from here.
         if let Some((id, _)) = sessions.last().filter(|_| s.state != State::Off) {
             s.air.sessions.push((*id, 0));
         }
+    }
+}
+
+#[cfg(test)]
+impl Radio {
+    /// It hears samples as if a radio sent them, hopping or not, while it is said to be on.
+    pub fn pretend_to_hear(&self, ctx: &Context, hops: bool) -> Tap {
+        let mut s = self.shared();
+        (s.state, s.samples, s.air.hops) = (State::On, true, hops);
+        drop(s);
+        tap(self.shared.clone(), ctx.clone())
     }
 }
 
@@ -717,6 +794,14 @@ fn control(inbox: &Receiver<Command>, shared: &Arc<Mutex<Shared>>, ctx: &Context
                 lock(shared).state = State::Off;
             }
             Ok(Command::Tune(t)) => {
+                if let Some(Run { source: Source::Radio(r), .. }) = &mut run {
+                    let hops = r.supports_hopping() && t.hop_plan().is_some();
+                    // A recording has one frequency: it ends when the radio goes to another.
+                    if hops || r.rx_frequency() != t.frequency {
+                        recorded(r.stop_recording(), shared);
+                    }
+                    lock(shared).air.hops = hops;
+                }
                 match run.as_mut().map(|r| r.source.tune(&t, false)) {
                     Some(Ok(Some(notice))) => lock(shared).notice = Some(notice),
                     Some(Err(e)) => lock(shared).trouble.push(format!("The radio could not be set. {e:#}")),
@@ -751,6 +836,9 @@ fn control(inbox: &Receiver<Command>, shared: &Arc<Mutex<Shared>>, ctx: &Context
                 recorded(done, shared);
                 let status = r.recording_status();
                 let mut s = lock(shared);
+                if std::mem::take(&mut s.stay) {
+                    r.hop_pause(DECODE_PAUSE_DWELLS as u32);
+                }
                 s.recording = status;
                 if !s.samples {
                     s.air.tick();
@@ -861,9 +949,9 @@ fn begin(choice: &Choice, tuning: &Tuning, shared: &Arc<Mutex<Shared>>, ctx: &Co
     };
     {
         let mut s = lock(shared);
-        s.samples = match &source {
-            Source::Radio(r) => r.supports_recording(),
-            Source::Playback(_) => true,
+        (s.samples, s.air.hops) = match &source {
+            Source::Radio(r) => (r.supports_recording(), r.supports_hopping() && tuning.hop_plan().is_some()),
+            Source::Playback(_) => (true, false),
         };
         (s.ended, s.notice) = (false, None);
     }
@@ -918,6 +1006,7 @@ fn recorded(done: Option<RecordingSummary>, shared: &Mutex<Shared>) {
 
 /// Record into the folder `into`, under a name that says how the samples were taken.
 fn start_recording(r: &mut RadioDevice, into: PathBuf) -> anyhow::Result<()> {
+    anyhow::ensure!(r.hop_state().is_none(), "The radio is hopping, and a recording has one frequency.");
     let (rate, target) = (r.sample_rate(), r.rx_frequency());
     let name = recording_file_name(lo_for(target, rate), rate, target, r.iq_format());
     r.start_recording(kat_core::export::unique_path(&into.join(name)))
@@ -984,6 +1073,7 @@ fn hear(inbox: &Receiver<RadioEvent>, shared: &Mutex<Shared>, ctx: &Context) {
                     Some(o) if s.samples => s.air.base(o.session),
                     Some(o) => s.air.base_by_ear(o),
                 };
+                let read = s.air.live.recording().frames.len();
                 // The pipeline keeps a little of what was before the burst, and after it.
                 let start_us = c.on_air.map_or(0.0, |o| (o.start_us as f64 - IQ_GUARD_S * 1e6).max(0.0)) + base as f64;
                 if let Some(burst) = s.air.live.hear(c, base, s.demodulation.only()) {
@@ -994,6 +1084,7 @@ fn hear(inbox: &Receiver<RadioEvent>, shared: &Mutex<Shared>, ctx: &Context) {
                         }
                     }
                 }
+                s.stay |= s.air.live.recording().frames.len() > read;
             }
             RadioEvent::Error(e) => {
                 s.trouble.push(format!("Receiving stopped. {e}"));
@@ -1027,6 +1118,34 @@ mod tests {
         rows.learn_anew();
         push(&mut rows, -95.0, LEARNING as usize);
         assert!((rows.quiet_db() + 95.0).abs() < 1.0, "{}", rows.quiet_db());
+    }
+
+    /// While the radio hops the screens count from the frequency it is on: the band stays the same, the peaks and the noise
+    /// are those of all of them together, and a place in the picture is still a frequency.
+    #[test]
+    fn the_rows_of_a_hopping_radio_lie_beside_each_other() {
+        let mut rows = Rows::new(64, 2_000_000);
+        rows.hops = true;
+        let on = [315_000_000u32, 433_920_000, 868_350_000];
+        let mut bands = Vec::new();
+        for n in 0..30u64 {
+            let target = on[(n / 3 % 3) as usize];
+            let mut db = [-90.0; 64];
+            if n == 4 {
+                db[40] = -30.0;
+            }
+            rows.push(RowAt { start_us: n * 1_000, end_us: (n + 1) * 1_000, centre_hz: target - 250_000, target_hz: target, ..RowAt::default() }, &db);
+            bands.push(rows.band());
+        }
+        assert!(bands.iter().all(|b| *b == View { start: -1_250_000.0, width: 2_000_000.0 }), "{bands:?}");
+        assert_eq!((rows.peak[40], rows.peak[39]), (-30.0, -90.0), "a hop does not forget the peaks");
+        assert_eq!([500.0, 4_500.0, 7_500.0, 29_900.0, 90_000.0].map(|us| rows.zero_at(us)), [on[0], on[1], on[2], on[0], on[0]].map(f64::from));
+        // On one frequency again: that one, and what was heard on it.
+        rows.hops = false;
+        rows.push(RowAt { start_us: 30_000, end_us: 31_000, centre_hz: 314_750_000, target_hz: 315_000_000, ..RowAt::default() }, &[-90.0; 64]);
+        assert_eq!((rows.band().start, rows.zero_at(4_500.0)), (313_750_000.0, 0.0));
+        rows.push(RowAt { start_us: 31_000, end_us: 32_000, centre_hz: 433_670_000, target_hz: 433_920_000, ..RowAt::default() }, &[-90.0; 64]);
+        assert_eq!(rows.peak[40], -90.0, "another frequency has peaks of its own");
     }
 
     /// The radio was off for an hour between two presses.

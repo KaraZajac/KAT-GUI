@@ -20,9 +20,10 @@ by bit, and sends it. So far it has been run on Linux only.
   work on it right away.
 - *Add radio* lets up to four radios listen at the same time, each on a frequency of its own, their time lines one
   under the other.
-- *Hop over frequencies* (a HackRF or an RTL-SDR) listens on several frequencies in turn — the fob frequencies by
-  default — holding on one while a signal is on the air, so a remote is caught whichever of them it uses. Picking one
-  frequency stops it.
+- *Hop over frequencies* (not with a Flipper) listens on several frequencies in turn, the usual ones of remotes unless
+  you name others. It stays on one while a signal is on the air, and for five seconds after a remote was read. The
+  spectrum then shows how far a signal is from the frequency the radio was on. Choosing one frequency ends it. IQ is not
+  recorded meanwhile, as a recording has one frequency.
 - What was heard and not saved is offered again the next time, also after a crash.
 
 ![The Live screen: spectrum, level, bursts and presses running along, with two bursts up close](docs/images/live-mocha.png)

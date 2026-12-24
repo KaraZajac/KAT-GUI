@@ -95,13 +95,12 @@ impl Fall {
             let Some(page) = self.pages.get(place / PAGE) else { return };
             let mut mesh = Mesh::with_texture(page.id());
             let (first, last) = (rows.row(run.start).0, rows.row(run.end - 1).0);
-            let half = f64::from(rows.rate) / 2.0;
-            let lowest = f64::from(first.centre_hz) - half;
-            let (from, to) = (band.start.max(lowest), band.end().min(lowest + 2.0 * half));
+            let (lowest, wide) = (rows.lowest(first), f64::from(rows.rate));
+            let (from, to) = (band.start.max(lowest), band.end().min(lowest + wide));
             if to <= from {
                 continue;
             }
-            let u = |hz: f64| ((hz - lowest) / (2.0 * half)) as f32;
+            let u = |hz: f64| ((hz - lowest) / wide) as f32;
             // Half a row in from both ends, or the rows beside them, a minute older, would shine through.
             let row = (place % PAGE) as f32;
             let v = [(row + 0.5) / PAGE as f32, (row + (run.end - run.start) as f32 - 0.5) / PAGE as f32];
@@ -124,26 +123,15 @@ impl Fall {
 
 /// The rows of `when` in stretches without a gap, a change of frequency or the end of a page inside.
 fn runs(rows: &Rows, when: &View) -> Vec<std::ops::Range<u64>> {
-    let kept = rows.kept();
-    // The first one that ends after the beginning.
-    let (mut a, mut b) = (kept.start, kept.end);
-    while a < b {
-        let mid = (a + b) / 2;
-        if (rows.row(mid).0.end_us as f64) <= when.start {
-            a = mid + 1;
-        } else {
-            b = mid;
-        }
-    }
     let mut out: Vec<std::ops::Range<u64>> = Vec::new();
-    for n in a..kept.end {
+    for n in rows.first_after(when.start)..rows.count {
         let at = rows.row(n).0;
         if at.start_us as f64 >= when.end() {
             break;
         }
         let goes_on = out.last().is_some_and(|run| {
             let before = rows.row(run.end - 1).0;
-            n % PAGE as u64 != 0 && before.centre_hz == at.centre_hz && at.start_us.abs_diff(before.end_us) < 2_000
+            n % PAGE as u64 != 0 && rows.lowest(before) == rows.lowest(at) && at.start_us.abs_diff(before.end_us) < 2_000
         });
         match out.last_mut() {
             Some(run) if goes_on => run.end = n + 1,
