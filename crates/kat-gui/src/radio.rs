@@ -14,6 +14,7 @@ use kat_core::radio::LevelDuration;
 use kat_core::recording::LiveRecording;
 use kat_core::spectrum::{LiveSpectrum, Row};
 use kat_radio::devices::{discover, kind_name, Discovery, FoundRadio, RadioKind};
+use kat_radio::hopper::{HopPlan, DEFAULT_DWELL_MS, DEFAULT_HOP_FREQUENCIES};
 use kat_radio::recorder::{recording_file_name, RecordingStatus, RecordingSummary};
 use kat_radio::rx::{lo_for, Samples, Tap};
 use kat_radio::{RadioChoice, RadioDevice, RadioEvent};
@@ -70,12 +71,21 @@ pub struct Tuning {
     pub preset: String,
     /// A Flipper is to use the CC1101 module on its header, where it has one.
     pub external: bool,
+    /// Hop over several frequencies in turn (SDRs only), and which, and how long on a quiet one (ms).
+    pub hop: bool,
+    pub hop_frequencies: Vec<u32>,
+    pub hop_dwell_ms: u32,
     pub power: Power,
 }
 
 impl Tuning {
     fn flipper_radio(&self) -> RadioChoice {
         if self.external { RadioChoice::External } else { RadioChoice::Internal }
+    }
+
+    /// The hop plan, when hopping is on and there are at least two frequencies; None when it is off.
+    pub fn hop_plan(&self) -> Option<HopPlan> {
+        (self.hop && self.hop_frequencies.len() >= 2).then(|| HopPlan::new(self.hop_frequencies.clone(), self.hop_dwell_ms))
     }
 }
 
@@ -88,7 +98,7 @@ pub struct Power {
 
 impl Default for Tuning {
     fn default() -> Self {
-        Self { frequency: 433_920_000, lna: 24, vga: 20, amp: false, demodulation: Demodulation::Auto, preset: String::new(), external: false, power: Power { vga: 30, amp: false } }
+        Self { frequency: 433_920_000, lna: 24, vga: 20, amp: false, demodulation: Demodulation::Auto, preset: String::new(), external: false, hop: false, hop_frequencies: DEFAULT_HOP_FREQUENCIES.to_vec(), hop_dwell_ms: DEFAULT_DWELL_MS, power: Power { vga: 30, amp: false } }
     }
 }
 
@@ -865,6 +875,9 @@ fn begin(choice: &Choice, tuning: &Tuning, shared: &Arc<Mutex<Shared>>, ctx: &Co
         Source::Radio(r) => {
             r.set_tap(Some(tap));
             r.start_receiving(tuning.frequency)?;
+            if r.supports_hopping() {
+                r.set_hopping(tuning.hop_plan());
+            }
         }
         Source::Playback(p) => p.start(tap)?,
     }
@@ -930,7 +943,11 @@ impl Source {
                 f.set_preset(preset)?;
             }
         }
-        if r.rx_frequency() != t.frequency {
+        // Hopping is set before the frequency: a plan the user just switched off leaves the radio on the frequency shown.
+        if r.supports_hopping() {
+            r.set_hopping(t.hop_plan());
+        }
+        if !t.hop && r.rx_frequency() != t.frequency {
             r.set_frequency(t.frequency)?;
         }
         Ok(notice)
@@ -1037,6 +1054,21 @@ mod tests {
         }
         // Settings of an earlier version do not say.
         assert!(!serde_json::from_str::<Tuning>(r#"{"frequency": 315000000}"#).unwrap().external);
+    }
+
+    /// A hop plan is made only when hopping is on and there are at least two frequencies.
+    #[test]
+    fn a_hop_plan_needs_two_frequencies() {
+        let mut t = Tuning::default();
+        assert!(!t.hop && t.hop_plan().is_none() && t.hop_frequencies.len() >= 2);
+        t.hop = true;
+        let plan = t.hop_plan().expect("the default list hops");
+        assert!(plan.frequencies.len() >= 2 && plan.dwell_ms == DEFAULT_DWELL_MS);
+        t.hop_frequencies = vec![433_920_000];
+        assert!(t.hop_plan().is_none(), "one frequency is no hop");
+        // The settings carry it from one run to the next.
+        let back: Tuning = serde_json::from_str(&serde_json::to_string(&Tuning { hop: true, hop_dwell_ms: 250, hop_frequencies: vec![315_000_000, 433_920_000], ..Tuning::default() }).unwrap()).unwrap();
+        assert_eq!((back.hop, back.hop_dwell_ms, back.hop_frequencies.len()), (true, 250, 2));
     }
 
     /// A Flipper reports pulses on a clock of its own, and sends no samples to set it by.

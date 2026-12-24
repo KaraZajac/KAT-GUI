@@ -10,6 +10,7 @@ use eframe::egui::{self, Align2, Button, ComboBox, Margin, Pos2, Rect, RichText,
 use kat_core::capture::{BurstIq, RfModulation};
 use kat_core::radio::dsp::IqFormat;
 use kat_core::radio::iq_file::parse_frequency_arg;
+use kat_radio::hopper::{format_mhz, parse_frequency_list};
 use kat_core::recording::Recording;
 use kat_core::spectrum::{trace, Trace};
 use kat_radio::devices::RadioKind;
@@ -55,6 +56,8 @@ pub struct Sight {
     pub lines: [bool; 3],
     /// The frequency as it is being typed.
     typed: Option<String>,
+    /// The hop list as it is being typed.
+    hops: Option<String>,
     /// Bursts followed up close, by their place in the recording.
     close: Vec<(usize, Option<Followed>)>,
 }
@@ -99,6 +102,7 @@ impl Sight {
             middle: 0.0,
             lines: [true; 3],
             typed: None,
+            hops: None,
             close: Vec::new(),
         }
     }
@@ -276,6 +280,9 @@ fn about(ui: &mut Ui, radio: &mut Radio, sight: &mut Sight, p: &Palette, into: O
         }
         demodulation(ui, &mut radio.tuning, p);
         gains(ui, &mut radio.tuning, p, kind);
+        if !matches!(choice, Some(Choice::Playback(_))) {
+            hopping(ui, &mut radio.tuning, sight, p, kind);
+        }
         if waterfall {
             for (name, value) in [("Brightness", &mut sight.brightness), ("Contrast", &mut sight.contrast)] {
                 let mut percent = (*value * 100.0).round() as i32;
@@ -455,7 +462,7 @@ fn frequency(ui: &mut Ui, t: &mut Tuning, sight: &mut Sight, p: &Palette) {
     }
     if response.lost_focus() {
         if let Some(hz) = parse_frequency_arg(&text.replace(',', ".")) {
-            t.frequency = hz;
+            (t.frequency, t.hop) = (hz, false);
         }
         sight.typed = None;
     }
@@ -467,7 +474,7 @@ fn frequency(ui: &mut Ui, t: &mut Tuning, sight: &mut Sight, p: &Palette) {
                 let on = t.frequency == hz;
                 let button = Button::new(RichText::new(mhz(hz)).font(mono(13.0))).min_size(egui::vec2(width, 0.0));
                 if ui.add(button.fill(if on { p.tint(p.mauve, 0.26) } else { p.base }).stroke(Stroke::new(1.0, if on { p.mauve } else { p.surface1 }))).clicked() {
-                    (t.frequency, sight.typed) = (hz, None);
+                    (t.frequency, t.hop, sight.typed) = (hz, false, None);
                 }
             }
         });
@@ -487,6 +494,53 @@ fn demodulation(ui: &mut Ui, t: &mut Tuning, p: &Palette) {
                 }
             }
         });
+    });
+}
+
+/// Whether a radio of this kind hops (the SDRs do; a Flipper restarts its receiver for each frequency, so it does not).
+fn can_hop(kind: Option<RadioKind>) -> bool {
+    matches!(kind, Some(RadioKind::HackRf | RadioKind::RtlSdr | RadioKind::Soapy))
+}
+
+/// The hop controls: a switch, and when it is on the list of frequencies and how long to wait on a quiet one. Only a
+/// radio that hops shows them.
+fn hopping(ui: &mut Ui, t: &mut Tuning, sight: &mut Sight, p: &Palette, kind: Option<RadioKind>) {
+    if !can_hop(kind) {
+        return;
+    }
+    let mut hop = t.hop;
+    ui.checkbox(&mut hop, "Hop over frequencies").on_hover_text("Listen on several frequencies in turn, holding on one while a signal is on the air");
+    if hop != t.hop {
+        // Switching on with too short a list uses the default one.
+        if hop && t.hop_frequencies.len() < 2 {
+            t.hop_frequencies = kat_radio::hopper::DEFAULT_HOP_FREQUENCIES.to_vec();
+        }
+        t.hop = hop;
+    }
+    if !t.hop {
+        return;
+    }
+    let label = ui.label(RichText::new("Over, MHz").color(p.subtext));
+    let mut text = sight.hops.clone().unwrap_or_else(|| t.hop_frequencies.iter().map(|&f| format_mhz(f)).collect::<Vec<_>>().join(", "));
+    let edit = egui::TextEdit::singleline(&mut text).font(mono(13.0)).margin(Margin::symmetric(10, 6)).desired_width(f32::INFINITY);
+    let response = ui.add(edit).labelled_by(label.id);
+    if response.has_focus() || response.changed() {
+        sight.hops = Some(text.clone());
+    }
+    if response.lost_focus() {
+        if let Ok(list) = parse_frequency_list(&text.replace(',', " ")) {
+            if list.len() >= 2 {
+                t.hop_frequencies = list;
+            }
+        }
+        sight.hops = None;
+    }
+    ui.horizontal(|ui| {
+        let label = ui.label(RichText::new("On a quiet one").color(p.subtext));
+        let mut ms = t.hop_dwell_ms as i32;
+        if ui.add(egui::DragValue::new(&mut ms).range(20..=10_000).suffix(" ms")).labelled_by(label.id).changed() {
+            t.hop_dwell_ms = ms as u32;
+        }
     });
 }
 

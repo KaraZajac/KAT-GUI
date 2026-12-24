@@ -40,6 +40,8 @@ All notable changes to KAT-GUI are documented here.
 - **Protocols**: what KAT knows of every protocol it reads, and the remotes heard that use it.
 - **Settings**: the key files KAT-GUI shares with KAT, what is in each, and a line to add to one.
 - Several radios at once, each with its own frequency, settings and time line.
+- Frequency hopping on a HackRF or an RTL-SDR: listen on several frequencies in turn (the fob frequencies by default),
+  holding on one while a signal is on the air. Picking one frequency stops it.
 - One press saved to a file of its own: a `.fob`, a Flipper RAW file or a Flipper key file.
 - The remote's number, the button and the counter are shown where they stand in the frame, on Capture, Reverse and Edit.
 - What many remotes send when a button is let go is listed as "Release". Live goes on telling about the press before it.

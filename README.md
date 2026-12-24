@@ -20,6 +20,9 @@ by bit, and sends it. So far it has been run on Linux only.
   work on it right away.
 - *Add radio* lets up to four radios listen at the same time, each on a frequency of its own, their time lines one
   under the other.
+- *Hop over frequencies* (a HackRF or an RTL-SDR) listens on several frequencies in turn — the fob frequencies by
+  default — holding on one while a signal is on the air, so a remote is caught whichever of them it uses. Picking one
+  frequency stops it.
 - What was heard and not saved is offered again the next time, also after a crash.
 
 ![The Live screen: spectrum, level, bursts and presses running along, with two bursts up close](docs/images/live-mocha.png)
@@ -213,7 +216,7 @@ install -Dm644 crates/kat-gui/assets/kat-gui.desktop ~/.local/share/applications
 
 ## Planned
 
-What KAT does and KAT-GUI does not yet: hopping between frequencies, and telling you about a new version. And more of what
+What KAT does and KAT-GUI does not yet: telling you about a new version (it has no releases yet). And more of what
 [KAT Mobile](https://github.com/KaraZajac/KAT-Mobile) does with IQ recordings.
 
 ## Security and legal disclaimer

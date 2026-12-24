@@ -2276,6 +2276,72 @@ fn a_jlr_key_is_recovered_and_applied() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A picture of the hop controls.
+#[test]
+#[ignore = "draws pictures into KAT_GUI_SHOTS"]
+fn shots_of_hopping() {
+    for (flavour, colours) in [("mocha", None), ("latte", Some("Latte"))] {
+        let mut h = start_with(Start { radio: How { discover: pretended, ..How::default() }, ..Start::default() });
+        if let Some(c) = colours {
+            click(&mut h, c);
+        }
+        click(&mut h, "Live");
+        until(&mut h, "no radio", &|a| a.radio().shared().found.as_ref().is_some_and(|f| !f.is_empty()));
+        click(&mut h, "Hop over frequencies");
+        h.run_steps(5);
+        shot(&mut h, &format!("hopping-{flavour}"));
+    }
+}
+
+/// With a HackRF or an RTL-SDR plugged in: hopping cycles the frequencies. Run by hand (it opens the radio).
+#[test]
+#[ignore]
+fn a_real_radio_hops() {
+    use kat_radio::devices::RadioKind;
+    let mut h = start_with(Start { radio: How::default(), ..Start::default() });
+    click(&mut h, "Live");
+    until(&mut h, "no radio", &|a| a.radio().shared().found.is_some());
+    if !h.state().radio().choice().and_then(|c| c.kind()).is_some_and(|k| matches!(k, RadioKind::HackRf | RadioKind::RtlSdr)) {
+        eprintln!("Skip: no HackRF or RTL-SDR plugged in");
+        return;
+    }
+    // Hop over three frequencies, then start receiving.
+    {
+        let t = &mut h.state_mut().radio_mut().tuning;
+        (t.hop, t.hop_frequencies, t.hop_dwell_ms) = (true, vec![315_000_000, 433_920_000, 868_350_000], 100);
+    }
+    click(&mut h, "Start");
+    until(&mut h, "it did not start", &|a| a.radio().shared().state == State::On);
+    // It retunes through the list within a few seconds.
+    let mut seen = std::collections::HashSet::new();
+    let since = Instant::now();
+    while seen.len() < 3 && since.elapsed() < Duration::from_secs(20) {
+        seen.insert(h.state().radio().frequency());
+        std::thread::sleep(Duration::from_millis(30));
+        h.step();
+    }
+    eprintln!("hopping visited {seen:?}");
+    assert!(seen.len() >= 2, "hopping should visit more than one frequency: {seen:?}");
+}
+
+/// An SDR can hop over frequencies: the switch and the list are on the receiver panel, and picking one frequency turns
+/// hopping off. (A pretended HackRF, so no radio is opened.)
+#[test]
+fn an_sdr_hops_over_frequencies() {
+    let mut h = start_with(Start { radio: How { discover: pretended, ..How::default() }, ..Start::default() });
+    click(&mut h, "Live");
+    until(&mut h, "no radio found", &|a| a.radio().shared().found.as_ref().is_some_and(|f| !f.is_empty()));
+    h.run_steps(3);
+    // A HackRF hops, so the switch is there.
+    assert!(h.query_by_label("Hop over frequencies").is_some(), "the hop switch is shown for a HackRF");
+    click(&mut h, "Hop over frequencies");
+    assert!(h.state().radio().tuning.hop && h.state().radio().tuning.hop_plan().is_some_and(|p| p.frequencies.len() >= 2));
+    assert!(says(&h, "hopping").is_some(), "the header says it is hopping");
+    // Picking one frequency stops hopping.
+    click(&mut h, "433.920");
+    assert!(!h.state().radio().tuning.hop && h.state().radio().tuning.frequency == 433_920_000);
+}
+
 /// Without a radio that can send, nothing is, and the screen says why. A recording that nothing reads the bits of can
 /// still be sent as it is.
 #[test]
