@@ -110,5 +110,11 @@ fn main() -> eframe::Result {
         .with_clamp_size_to_monitor_size(true)
         .with_drag_and_drop(true);
     let options = eframe::NativeOptions { viewport: window, ..Default::default() };
-    eframe::run_native("KAT-GUI", options, Box::new(move |cc| Ok(Box::new(app::App::new(&cc.egui_ctx, start)))))
+    let shown = eframe::run_native("KAT-GUI", options, Box::new(move |cc| Ok(Box::new(app::App::new(&cc.egui_ctx, start)))));
+    if let Err(e) = &shown {
+        // Of a program that was started from a menu, nobody sees what it writes.
+        let why = format!("KAT-GUI could not open its window. {e}\n\nIt draws with OpenGL 2.0 or later, which the driver of the graphics card brings.");
+        rfd::MessageDialog::new().set_level(rfd::MessageLevel::Error).set_title("KAT-GUI").set_description(why).show();
+    }
+    shown
 }

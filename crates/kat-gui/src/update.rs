@@ -935,6 +935,33 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// `KAT_GUI_ARCHIVE=<file>`, with its `.sha256` beside it: what the release workflow made is what an update takes. One for
+    /// this computer is put in the place of an older KAT-GUI, and has to start there.
+    #[cfg(unix)]
+    #[test]
+    #[ignore]
+    fn an_archive_of_the_workflow() {
+        let Some(file) = std::env::var_os("KAT_GUI_ARCHIVE").map(PathBuf::from) else { return };
+        let name = file.file_name().unwrap().to_string_lossy().into_owned();
+        let bytes = std::fs::read(&file).unwrap();
+        let sums = std::fs::read_to_string(format!("{}.sha256", file.display())).unwrap();
+        assert_eq!(checksum_in_file(&sums, &name), Some(Sha256::digest(&bytes).into()));
+        let files = unpack(&bytes, &name).unwrap();
+        println!("{name}: {:?}", files.iter().map(|f| (f.name.as_str(), f.bytes.len())).collect::<Vec<_>>());
+        if platform().is_none_or(|p| !name.contains(p)) {
+            return;
+        }
+        let dir = temp_dir("workflow");
+        let exe = dir.join("kat-gui");
+        std::fs::write(&exe, script("kat-gui 0.0.1")).unwrap();
+        put_in_place(&exe, &files, Version::current()).unwrap();
+        let out = Command::new(&exe).arg("--version").output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), format!("kat-gui {}", Version::current()));
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "nothing left beside it");
+        println!("it is in place, and starts");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// The whole update against GitHub, into a folder of its own (not the running KAT-GUI): the
     /// newest release for this platform is downloaded, checked, unpacked and run. Needs the
     /// network: `cargo test --release update::tests::from_github -- --ignored`.

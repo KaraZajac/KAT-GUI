@@ -64,6 +64,8 @@ cargo test imports_encode_round_trip -- --ignored --nocapture
 # A new version: the line, the window and Settings; and downloading the newest one from GitHub into a folder of its own
 KAT_GUI_SHOTS=/tmp/shots cargo test shots_of_a_new_version -- --ignored
 cargo test from_github -- --ignored
+# Whether an update can take an archive of the release workflow, such as one of a trial (its .sha256 beside it)
+KAT_GUI_ARCHIVE=/path/to/kat-gui-trial-x86_64-linux.tar.gz cargo test an_archive_of_the_workflow -- --ignored --nocapture
 # The Recover key button and the progress panel
 KAT_GUI_SHOTS=/tmp/shots cargo test shots_of_recovery -- --ignored
 # The whole way: recover a Jaguar Land Rover fob's key and decode its recording with it (a real ~1-minute search)
