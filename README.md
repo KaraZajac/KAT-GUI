@@ -6,8 +6,13 @@ It works like a logic analyzer, with KAT's protocol decoders underneath.
 
 ![The Capture screen: a car key's carrier, with its bits, bytes and frame lined up below, and the next press under it](docs/images/capture-mocha.png)
 
-**This is an early version, from source only.** It listens with a radio, opens saved recordings, changes a signal bit
-by bit, and sends it. It has run on Linux and on Windows x64 (HackRF reception).
+It listens with a radio, opens saved recordings, changes a signal bit by bit, and sends it. **[Downloads](#install)** are
+there for Linux, Windows and macOS.
+
+KAT-GUI is new. 2.0.0 is its first release, and has the number of KAT and
+[KAT Mobile](https://github.com/KaraZajac/KAT-Mobile), whose decoders it shares. It is used on Linux, and it has received
+with a HackRF One on Windows. On macOS only its window has been seen so far: tell us
+[how it goes there](https://github.com/KaraZajac/KAT-GUI/issues).
 
 ## What works
 
@@ -185,9 +190,51 @@ An IQ file's frequency and sample rate are read from its name (`…_433920000Hz_
 it. [KAT-Recordings](https://github.com/KaraZajac/KAT-Recordings) has some
 700 recordings to try.
 
-## Build and run
+## Install
 
-For Windows x64 with a HackRF, see [Build on Windows](docs/windows.md).
+Take the archive for your computer from the [latest release](https://github.com/KaraZajac/KAT-GUI/releases/latest):
+
+| Archive | For |
+|---|---|
+| `...-x86_64-linux.tar.gz` | Linux on Intel or AMD, 64 bit, with glibc 2.35 or later (Ubuntu 22.04, Debian 12) |
+| `...-aarch64-linux.tar.gz` | Linux on ARM, 64 bit, such as Raspberry Pi OS |
+| `...-x86_64-windows.zip` | Windows 10 and 11, 64 bit. It is not signed, so SmartScreen may stop its first start: *More info*, then *Run anyway* |
+| `...-aarch64-macos.tar.gz` | Macs with Apple silicon. It is not notarized: `xattr -d com.apple.quarantine kat-gui` clears the block |
+
+Beside each is a `.sha256` file to check it with (`sha256sum -c`, on macOS `shasum -a 256 -c`). Unpack it and start
+`kat-gui`. On Linux and macOS it needs the HackRF library, whichever radio you use, or none:
+
+```
+sudo apt install libhackrf0     # Debian / Ubuntu / Raspberry Pi OS
+sudo dnf install hackrf         # Fedora
+brew install hackrf             # macOS
+```
+
+What a radio needs (USB permission on Linux, a WinUSB driver on Windows) is on
+[KAT's page about installing](https://kat.karazajac.io/install.html#radios); it is the same for KAT-GUI.
+
+To have it in the menu of a Linux desktop, with its icon, in the unpacked folder:
+
+```
+install -D kat-gui ~/.local/bin/kat-gui
+install -Dm644 kat-gui.svg ~/.local/share/icons/hicolor/scalable/apps/kat-gui.svg
+install -Dm644 kat-gui.desktop ~/.local/share/applications/kat-gui.desktop
+```
+
+### New versions
+
+KAT-GUI asks GitHub at its start whether there is a newer version, and says so at the top of its window. *What is new*
+tells about it. *Install* downloads it, checks it against the SHA-256 that the release gives, tries whether it starts on
+your computer, and puts it in the place of the one you run; close KAT-GUI and open it again to use it.
+
+- GitHub is told the version of your KAT-GUI and nothing else. *Settings* has a switch for it, and a button that looks at
+  once.
+- Where the folder is not yours to write in, run `sudo kat-gui --update`, or on Windows as an administrator.
+- A KAT-GUI that you built yourself is updated with `git pull` and `cargo build --release`.
+
+## Build it yourself
+
+On Windows with Visual Studio, see [Build on Windows](docs/windows.md).
 
 It needs [Rust](https://rustup.rs) 1.95 or later, and the HackRF library:
 
@@ -219,8 +266,7 @@ install -Dm644 crates/kat-gui/assets/kat-gui.desktop ~/.local/share/applications
 
 ## Planned
 
-What KAT does and KAT-GUI does not yet: telling you about a new version (it has no releases yet). And more of what
-[KAT Mobile](https://github.com/KaraZajac/KAT-Mobile) does with IQ recordings.
+More of what [KAT Mobile](https://github.com/KaraZajac/KAT-Mobile) does with IQ recordings.
 
 ## Security and legal disclaimer
 
@@ -234,7 +280,8 @@ contributors assume no liability for misuse or damage arising from its use.
 
 The decoders, the receive pipeline, the signal analysis and the radios are [kat-core](https://github.com/KaraZajac/kat-core)'s,
 which KAT-GUI shares with KAT and KAT Mobile ([KAT's credits](https://github.com/KaraZajac/KAT#credits) name the
-projects they build on).
+projects they build on). Updates come over HTTPS with ureq and rustls, trusting Mozilla's root certificates from
+webpki-roots ([CDLA-Permissive-2.0](https://cdla.dev/permissive-2-0/)).
 
 KAT-GUI's own code is released under the [BSD 3-Clause License](LICENSE). Built as above it also contains drivers
 for RTL-SDR dongles with an E4000, FC0012, FC0013 or FC2580 tuner, which are under the GNU General Public License,

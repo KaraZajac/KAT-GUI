@@ -2,7 +2,11 @@
 
 All notable changes to KAT-GUI are documented here.
 
-## [Unreleased]
+## [2.0.0] - 2026-12-24
+
+The first release of KAT-GUI. It has the number of [KAT](https://github.com/KaraZajac/KAT),
+[KAT Mobile](https://github.com/KaraZajac/KAT-Mobile) and [kat-core](https://github.com/KaraZajac/kat-core), the library with
+the decoders of all three.
 
 ### Added
 
@@ -52,5 +56,7 @@ All notable changes to KAT-GUI are documented here.
 - Flipper `.sub` files, KAT's `.fob` files and IQ recordings, decoded by KAT's decoders.
 - Notes per recording, kept apart from it.
 - Catppuccin Mocha and Latte.
+- Downloads for Linux (Intel and ARM), Windows and macOS, and a guide and a script to build it on Windows with Visual
+  Studio (#1).
 - The signal work and the radios are [kat-core](https://github.com/KaraZajac/kat-core)'s, which KAT-GUI shares with
   KAT and KAT Mobile.

@@ -104,13 +104,14 @@ gh workflow run release.yml
 On Linux and macOS it also opens the window, and keeps a picture of it with the run. Windows on GitHub's machines has no
 OpenGL, so there it only asks for the version. (With Mesa's `opengl32.dll` beside it, it was seen to run there.)
 
-A release:
+KAT-GUI, KAT, KAT Mobile and kat-core carry one version number and are released together: kat-core is tagged first, and the
+programs name that tag. A release:
 
-1. Set the version in `crates/kat-gui/Cargo.toml`, run `cargo check` so that `Cargo.lock` has it too, and give *Unreleased*
+1. Set the version, and the tag of kat-core and kat-radio, in `crates/kat-gui/Cargo.toml`, run `cargo check` so that `Cargo.lock` has it too, and give *Unreleased*
    in the changelog that version and the date.
 2. Push that to `main`, and wait for CI.
-3. Tag it with a `v` before the version, and publish: `git tag -a v0.2.0 -m "..."`, `git push origin v0.2.0`,
-   `gh release create v0.2.0 --verify-tag --title "..." --notes-file notes.md`. The notes are what the changelog says of
+3. Tag it with a `v` before the version, and publish: `git tag -a v2.0.1 -m "..."`, `git push origin v2.0.1`,
+   `gh release create v2.0.1 --verify-tag --title "..." --notes-file notes.md`. The notes are what the changelog says of
    it. KAT-GUI shows them in its window as titles, points and paragraphs, so they need nothing else of Markdown.
 4. Some minutes later the release has eight files, an archive and its `.sha256` for each platform. `cargo test from_github --
    --ignored` downloads the one for this computer as the program does.
