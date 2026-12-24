@@ -10,12 +10,14 @@ use crate::receiver::which;
 use crate::reverse::{colored, kinds};
 use crate::theme::{self, body, bold, card, choice, mono, mono_bold, toggle, wide, Palette};
 use crate::time::{length, View};
+use crate::tx;
 use crate::wave;
 use eframe::egui::{self, Align2, Button, CentralPanel, ComboBox, DragValue, Margin, Panel, Pos2, Rect, RichText, ScrollArea, Sense, Slider, Stroke, TextEdit, Ui};
 use kat_core::analysis::check::{Check, Kind as Way};
 use kat_core::analysis::reverse::Bit;
 use kat_core::edit::{self, Change};
 use kat_core::parts::Part;
+use kat_core::protocols::DecodedSignal;
 use kat_core::radio::flipper_console::tx_sub_text;
 use kat_core::radio::iq_file::parse_frequency_arg;
 use kat_core::radio::preset::TxModulation;
@@ -126,6 +128,21 @@ pub struct Attempt {
     /// The value of the picked bits as it is typed, and which bits of which version it is of.
     typed: (String, (usize, usize), u64),
     form: Option<Form>,
+    /// The press's decode, when a protocol read it: what "Send next code" and the buttons encode
+    /// from. It advances in place after each send, so pressing again sends the next rolling code.
+    encoder: Option<Enc>,
+}
+
+/// The source an encoder builds a captured remote's codes from, on the Edit panel.
+struct Enc {
+    /// The protocol as it was decoded (a display name such as "KeeLoq (DoorHan)").
+    protocol: String,
+    /// The decode the next send encodes from: the capture's, then each rolled frame after a send.
+    working: DecodedSignal,
+    /// One clean frame's pulses, for the remote's bit clock: the upload is re-timed to it, so KAT-GUI
+    /// sends at the remote's own clock, not the preset's. A single frame, not the whole press (its
+    /// gaps and part-copies would mislead the measurement).
+    clock_pulses: Vec<LevelDuration>,
 }
 
 impl Attempt {
@@ -139,6 +156,12 @@ impl Attempt {
         if let Some(f) = bench.and_then(|b| b.picked).filter(|f| f.1 < draft.bits.len()) {
             draft.picked = f;
         }
+        // The decode this press can be re-encoded from: the first copy a decoder read.
+        let encoder = part.copies.iter().find_map(|c| c.frame).map(|f| Enc {
+            protocol: rec.frames[f].protocol.clone(),
+            working: rec.frames[f].signal.clone(),
+            clock_pulses: rec.pulses[rec.frames[f].pulses.clone()].to_vec(),
+        });
         Self {
             plain: draft.bits.is_empty(),
             draft,
@@ -156,6 +179,7 @@ impl Attempt {
             checked: Vec::new(),
             typed: Default::default(),
             form: None,
+            encoder,
         }
     }
 
@@ -860,6 +884,7 @@ fn send(ui: &mut Ui, a: &mut Attempt, radio: &mut Radio, what: &str, p: &Palette
             ui.checkbox(amp, "Amplifier").on_hover_text("About 11 dB more");
         });
     }
+    encoder(ui, a, radio, sending.is_none(), p);
     ui.add_space(2.0);
     let message = a.message(what);
     let air = message.as_ref().map_or(0.0, |m| m.air_us() as f64);
@@ -918,6 +943,90 @@ fn send(ui: &mut Ui, a: &mut Attempt, radio: &mut Radio, what: &str, p: &Palette
         }
     }
     save
+}
+
+/// The protocol encoders on the send panel: the captured remote's next rolling code and its buttons
+/// (a car remote's Lock / Unlock / Trunk / Panic, or a gate or Fiat-style remote's own), sent at the
+/// panel's frequency, keying and strength. Shown for a decoded press only; a remote whose codes KAT
+/// cannot build says why, and its press still goes out as recorded (the Send button below is Replay).
+/// `idle`: nothing is on the air just now.
+fn encoder(ui: &mut Ui, a: &mut Attempt, radio: &mut Radio, idle: bool, p: &Palette) {
+    if a.encoder.is_none() {
+        return;
+    }
+    let acts = {
+        let enc = a.encoder.as_ref().unwrap();
+        tx::actions(&enc.protocol, &enc.working)
+    };
+    ui.add_space(4.0);
+    ui.label(RichText::new("This remote").font(bold(16.0)));
+    if !acts.encodes {
+        // KAT cannot build this remote's codes (decode-only, key/seed unknown, or replay-only): say
+        // why, and leave Replay (the Send button below sends the press as recorded) as the way out.
+        if let Some(why) = &acts.refusal {
+            ui.add(egui::Label::new(RichText::new(why).color(p.subtext)).wrap());
+        }
+        return;
+    }
+    // Why it cannot go out just now (nothing on the air; a frequency; a radio that transmits).
+    let why = if !idle {
+        Some("A signal is on the air — wait for it to finish.".to_string())
+    } else if a.hz().is_none() {
+        Some("This is no frequency.".to_string())
+    } else {
+        radio.send_problem()
+    };
+    let blocked = why.is_some();
+    let mut want: Option<tx::Want> = None;
+    let next = Button::new(RichText::new("Send next code").font(bold(15.0)).color(if blocked { p.subtext } else { p.on_accent }))
+        .fill(if blocked { p.surface0 } else { p.peach })
+        .stroke(Stroke::NONE);
+    let mut next = wide(ui, !blocked, next, 40.0);
+    next = match &why {
+        Some(why) => next.on_disabled_hover_text(why),
+        None => next.on_hover_text("The remote's own next rolling code"),
+    };
+    if next.clicked() {
+        want = Some(tx::Want::Next);
+    }
+    if !acts.buttons.is_empty() {
+        ui.add_space(2.0);
+        ui.horizontal_wrapped(|ui| {
+            for b in &acts.buttons {
+                let mut button = ui.add_enabled(!blocked, Button::new(b.label.as_str()));
+                if let Some(why) = &why {
+                    button = button.on_disabled_hover_text(why);
+                }
+                if button.clicked() {
+                    want = Some(tx::Want::Button(b.code));
+                }
+            }
+        });
+    }
+    if let Some(want) = want {
+        send_code(a, radio, want);
+    }
+}
+
+/// Build and send the code `want` for the press on screen, then advance the working decode when its
+/// code rolled, so the next send is the one after. A refusal or a radio error goes to the trouble list.
+fn send_code(a: &mut Attempt, radio: &mut Radio, want: tx::Want) {
+    let built = {
+        let enc = a.encoder.as_ref().unwrap();
+        tx::build(&enc.protocol, &enc.working, want, &enc.clock_pulses)
+    };
+    match built {
+        Ok(built) => {
+            let Some(frequency) = a.hz() else { return };
+            let message = Message { pulses: built.upload, frequency, modulation: a.modulation(), what: built.label };
+            if let Err(e) = radio.send_message(message) {
+                radio.shared().trouble.push(e);
+            } else if let Some(advanced) = built.advanced {
+                a.encoder.as_mut().unwrap().working = advanced;
+            }
+        }
+        Err(why) => radio.shared().trouble.push(why),
+    }
 }
 
 #[cfg(test)]

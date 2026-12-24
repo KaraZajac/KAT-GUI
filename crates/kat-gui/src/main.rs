@@ -29,6 +29,7 @@ mod settings;
 mod tests;
 mod theme;
 mod time;
+mod tx;
 mod waterfall;
 mod wave;
 mod widths;

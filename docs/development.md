@@ -24,6 +24,7 @@ In `crates/kat-gui/src`:
 | `receiver.rs`, `fall.rs` | What the two live screens share: the panel on the right, and the moving picture of the spectrum |
 | `widths.rs`, `bench.rs` | Analysis: how many pulses there are of each length. Reverse and Edit: a signal, the rules it is read by, its fields and its checksums |
 | `frame.rs` | Edit: a frame that is being changed, and the hex and bits it is changed in |
+| `tx.rs` | Edit: the protocol encoders — a captured remote's next rolling code, its car commands or own buttons, the counter advanced as it rolls. kat-core's `transmission`/`transmission_native` with the glue KAT keeps in `app/tx.rs` and Mobile in `native/src/mobile_tx.rs` |
 | `library.rs` | Remotes: every remote that was heard, those that are kept, their cars, and importing recordings |
 | `keep.rs` | The window that saves one press to a file of its own |
 | `lanes.rs`, `wave.rs`, `time.rs`, `theme.rs` | What all screens share: lanes, the carrier's line, the stretch of time on screen, colours and fonts |

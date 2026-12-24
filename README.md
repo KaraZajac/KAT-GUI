@@ -94,9 +94,13 @@ opened when you stop. What was heard can also be saved as a Flipper `.sub`.
 - KAT's decoders read what is to be sent, and say what a receiver would make of it.
 - Send it with a HackRF One or a Flipper Zero, on-off keyed or as 2-FSK, as often as you like, or save it as a
   `.sub`. A signal whose bits are not known can be sent as it was recorded.
+- **This remote**: for a captured remote whose codes KAT can build, *Send next code* sends its own next rolling
+  code — the counter rolls with each press, as a real fob does — and the buttons send a car's Lock, Unlock, Trunk
+  or Panic, or a gate or Fiat-style remote's own. The same encoders as KAT and KAT Mobile. A remote KAT can only
+  replay (its key unknown), or a decode-only protocol, says so, and its press still goes out as recorded.
 
 Send only to what is yours, or what you may test, and mind what may be sent where you live. Nothing is sent unless
-you press *Send now* on this screen.
+you press a send button on this screen.
 
 ![The Edit screen: a frame in hex and bits with a digit changed, its CRC worked out again, and the panel that sends it](docs/images/edit-mocha.png)
 
