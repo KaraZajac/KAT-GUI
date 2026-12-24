@@ -65,6 +65,24 @@ pub struct Followed {
     pub path: RfModulation,
 }
 
+/// The latest press. Many remotes send something by themselves when a button is let go: which button it was is told by
+/// the press before that, so it is that one, if it was heard.
+fn latest(rec: &Recording) -> Option<usize> {
+    let last = rec.presses.len().checked_sub(1)?;
+    let of = |i: usize| rec.press_frame(i);
+    let Some(release) = of(last).filter(|f| f.is_release()) else { return Some(last) };
+    let own = |i: &usize| of(*i).is_some_and(|f| (&f.protocol, f.signal.serial) == (&release.protocol, release.signal.serial));
+    let before = (0..last).rev().take(8).find(own).filter(|&i| {
+        // Its own press: at most a counter further, and not long ago.
+        let near = match (of(i).and_then(|f| f.signal.counter), release.signal.counter) {
+            (Some(press), Some(release)) => release.wrapping_sub(press) <= 1,
+            _ => true,
+        };
+        near && !of(i).is_some_and(|f| f.is_release()) && rec.presses[last].start_us.saturating_sub(rec.presses[i].end_us) < 20_000_000
+    });
+    Some(before.unwrap_or(last))
+}
+
 impl Sight {
     pub fn new(window: f64, brightness: f32, contrast: f32) -> Self {
         Self {
@@ -108,7 +126,7 @@ impl Sight {
 
     /// The press to tell about: the chosen one, or the latest.
     pub fn press(&self, rec: &Recording) -> Option<usize> {
-        self.chosen.filter(|&i| i < rec.presses.len()).or(rec.presses.len().checked_sub(1))
+        self.chosen.filter(|&i| i < rec.presses.len()).or_else(|| latest(rec))
     }
 
     /// Burst `i` up close; worked out once, while its raw samples are kept.

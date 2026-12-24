@@ -73,7 +73,8 @@ opened when you stop. What was heard can also be saved as a Flipper `.sub`.
 **Reverse** takes an unknown signal apart, bit by bit.
 
 - Cut it into bursts, then set the clock, the line code and where the bits begin, or let KAT-GUI find all of that.
-  Every burst is drawn bit under bit; what makes no sense is red.
+  Every burst is drawn bit under bit; what makes no sense is red. Where a decoder of KAT has read a frame, the bursts
+  are lined up by it.
 - KAT-GUI tells which bits stay the same, which count, which belong to the button, and which change without a
   pattern. Drag across bits to read their value in every press, and give them a name.
 - It looks for the checksum by itself: CRCs of any polynomial, sums, and XORed bytes, wherever in the frame they
@@ -102,7 +103,7 @@ you press *Send now* on this screen.
 **Remotes** lists the remotes in the recordings you open, and those the radio hears.
 
 - Every press of a remote by button and counter, from all its recordings, with the frames lined up and the bytes that
-  changed marked.
+  changed marked. What many remotes send when a button is let go is listed too, as *Release*.
 - Give a remote a name or a note, or press *Keep*, and it stays in the list with its presses when its recordings are
   closed. Live and Capture call it by its name from then on, and it grows with every recording of it that you open.
 - Say which car it is of, and the weaknesses that were published of that car (CVE) are listed.

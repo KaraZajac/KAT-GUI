@@ -17,6 +17,8 @@ const ESCAPE: &str = "ford/2016_ford_escape_rs2_l2_u2_t2_p2.sub";
 fn library(file: &str) -> Option<PathBuf> {
     let path = Path::new("../../IMPORTS").join(file);
     if !path.exists() {
+        // Without the library there is nothing to test; with it, the name is wrong.
+        assert!(!Path::new("../../IMPORTS/vag").exists(), "{file} is not in the library");
         eprintln!("Skip: {} not found", path.display());
     }
     path.exists().then_some(path)
@@ -274,6 +276,34 @@ fn a_press_is_shown_by_its_whole_copy() {
         assert!(h.query_by_label(says).is_some(), "{name}: {says}");
     }
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// The latest press is told about, and not what its remote sends behind it when the button is let go; that only when the
+/// press itself was not heard, or is another one.
+#[test]
+fn a_release_is_told_about_only_without_its_press() {
+    use kat_core::radio::demodulator::LevelDuration;
+    // BMW FZV: 64 bits of two halves that differ, 0 is high first; the release is the code with its last byte turned over.
+    let (first, second) = (0x30B3_0FF9_44B0_250Au64, 0x300D_CF83_E020_25BAu64);
+    let heard = |codes: &[(u64, u32)]| {
+        let mut raw: Vec<LevelDuration> = vec![LevelDuration::new(false, 50_000)];
+        for &(code, pause_us) in codes {
+            for (level, us) in (0..64).rev().flat_map(|i| [(code >> i & 1 == 0, 500), (code >> i & 1 == 1, 500)]).chain([(false, 1_950 + pause_us)]) {
+                match raw.last_mut() {
+                    Some(last) if last.level == level => last.duration_us += us,
+                    _ => raw.push(LevelDuration::new(level, us)),
+                }
+            }
+        }
+        let rec = kat_core::recording::Recording::of_pulses("Live", &raw, 433_920_000, Some(RfModulation::AM));
+        let told = Sight::new(10.0, 1.0, 1.0).press(&rec).map(|i| rec.press_frame(i).unwrap().signal.data);
+        (rec.presses.len(), told)
+    };
+    let release = |code: u64| code ^ 0xFF;
+    assert_eq!(heard(&[(first, 0), (first, 300_000), (release(first), 900_000)]), (2, Some(first)));
+    assert_eq!(heard(&[(first, 300_000), (release(first), 900_000), (second, 0), (second, 0)]), (3, Some(second)));
+    assert_eq!(heard(&[(release(first), 900_000)]), (1, Some(release(first))));
+    assert_eq!(heard(&[]), (0, None));
 }
 
 /// The lanes of a 1440-point window: from the names to the side panel.

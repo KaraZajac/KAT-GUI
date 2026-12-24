@@ -107,6 +107,8 @@ pub struct Attempt {
     /// It is sent as it was recorded, whatever was changed.
     pub plain: bool,
     recorded: Wave,
+    /// What the decoders read in the recording.
+    old: Vec<Code>,
     made: Option<Made>,
     /// What the decoders are reading, and what they read last.
     asked: Option<(Question, Work<Heard>)>,
@@ -129,7 +131,7 @@ pub struct Attempt {
 impl Attempt {
     fn new(rec: &Recording, part: &Part, bench: Option<&Bench>, press: usize) -> Self {
         let row = bench.and_then(|b| b.columns.presses.iter().find(|(p, _)| *p == press).map(|(_, row)| *row));
-        let bits = row.zip(bench).map_or(Vec::new(), |(row, b)| b.table.rows[row].bits.clone());
+        let bits = row.zip(bench).map_or(Vec::new(), |(row, b)| b.table.rows[row].known());
         let (hz, modulation) = edit::keying(rec, part);
         let recorded = Wave::new(edit::recorded(rec, part));
         let mut draft = Draft::new(row.unwrap_or(0), bits);
@@ -141,6 +143,7 @@ impl Attempt {
             plain: draft.bits.is_empty(),
             draft,
             recorded,
+            old: part.copies.iter().filter_map(|c| c.frame).map(|f| code_of(&rec.frames[f])).collect(),
             made: None,
             asked: None,
             heard: None,
@@ -163,7 +166,7 @@ impl Attempt {
         let Some((b, row)) = row else { return self.draft.was.is_empty() };
         // The rows are others when more presses have come.
         self.draft.row = row;
-        b.table.rows.get(row).is_some_and(|r| r.bits == self.draft.was)
+        b.table.rows.get(row).is_some_and(|r| r.known() == self.draft.was)
     }
 
     pub fn modulation(&self) -> TxModulation {
@@ -208,7 +211,8 @@ impl Attempt {
         let question = (of, hz, modulation.is_fsk());
         if self.asked.is_none() && self.heard.as_ref().is_none_or(|h| h.0 != question) {
             let (pulses, protocol) = (copy(&made.now.pulses), bench.and_then(|b| b.protocol.clone()));
-            self.asked = Some((question, Work::start(move || hear(&pulses, hz, modulation, protocol))));
+            let old = if self.plain || !self.draft.is_changed() { Vec::new() } else { self.old.clone() };
+            self.asked = Some((question, Work::start(move || hear(&pulses, hz, modulation, protocol, &old))));
         }
     }
 
@@ -240,8 +244,16 @@ fn copy(pulses: &[LevelDuration]) -> Vec<LevelDuration> {
     pulses.iter().map(|p| LevelDuration::new(p.level, p.duration_us)).collect()
 }
 
-/// Read what is to be sent with KAT's decoders. `protocol`: what they read in the recording.
-fn hear(pulses: &[LevelDuration], hz: u32, modulation: TxModulation, protocol: Option<String>) -> Heard {
+/// A frame's bits, as the decoders have them.
+type Code = (String, u64, Option<u64>);
+
+fn code_of(f: &kat_core::recording::Frame) -> Code {
+    (f.protocol.clone(), f.signal.data, f.signal.extra)
+}
+
+/// Read what is to be sent with KAT's decoders. `protocol`: what they read in the recording. `old`: the codes that were
+/// changed, and should not be in it any more.
+fn hear(pulses: &[LevelDuration], hz: u32, modulation: TxModulation, protocol: Option<String>, old: &[Code]) -> Heard {
     use kat_core::capture::RfModulation;
     let rf = if modulation.is_fsk() { RfModulation::FM } else { RfModulation::AM };
     let mut all = vec![LevelDuration::new(false, 900_000)];
@@ -267,7 +279,12 @@ fn hear(pulses: &[LevelDuration], hz: u32, modulation: TxModulation, protocol: O
         Some(false) => ". Its check fails.",
         None => ".",
     };
-    Heard { words, good: f.check != Some(false) }
+    // A copy that could not be changed with the others: a receiver may well go by that one.
+    let left = rec.frames.iter().filter(|f| old.contains(&code_of(f))).count();
+    if left > 0 {
+        words = format!("{words} The old code is still in it{}.", if left == 1 { ", in one copy".into() } else { format!(", in {left} copies") });
+    }
+    Heard { words, good: left == 0 && f.check != Some(false) }
 }
 
 pub fn show(ui: &mut Ui, doc: &mut Doc, radio: &mut Radio, p: &Palette, may_save: bool) -> Option<Go> {
@@ -901,4 +918,30 @@ fn send(ui: &mut Ui, a: &mut Attempt, radio: &mut Radio, what: &str, p: &Palette
         }
     }
     save
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What is to be sent is read before, and an old code that is still in it is told: a receiver can go by that one.
+    #[test]
+    fn an_old_code_in_the_signal_is_told() {
+        let path = std::path::Path::new("../../IMPORTS/ford/2016_ford_escape_rs2_l2_u2_t2_p2.sub");
+        if !path.exists() {
+            return;
+        }
+        let rec = kat_core::recording::open(path).unwrap();
+        let part = kat_core::parts::parts(&rec).into_iter().find(|p| p.press.is_some()).unwrap();
+        let old: Vec<Code> = part.copies.iter().filter_map(|c| c.frame).map(|f| code_of(&rec.frames[f])).collect();
+        let (hz, modulation) = edit::keying(&rec, &part);
+        let read = |old: &[Code]| hear(&edit::recorded(&rec, &part), hz, modulation, Some(old.first().map_or("Ford V0".into(), |o| o.0.clone())), old);
+        let as_it_was = read(&[]);
+        assert!(as_it_was.good && as_it_was.words.starts_with("KAT reads Ford V0") && !as_it_was.words.contains("old code"), "{}", as_it_was.words);
+        let warned = read(&old);
+        assert!(!warned.good && warned.words.contains("The old code is still in it, in "), "{}", warned.words);
+        // Another code is none of its business.
+        let other: Vec<Code> = old.iter().map(|o| (o.0.clone(), o.1 ^ 1, o.2)).collect();
+        assert!(read(&other).good);
+    }
 }

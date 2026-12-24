@@ -362,10 +362,11 @@ fn bits(ui: &mut Ui, doc: &mut Doc, b: &mut Bench, p: &Palette, flavour: Flavour
             let response = response.on_hover_cursor(CursorIcon::Text);
             if let Some(pos) = response.hover_pos().filter(|pos| area.contains(*pos)) {
                 let (c, r) = at(pos);
-                let what = match b.table.rows[r].get(c) {
-                    Some(Some(bit)) => u8::from(bit).to_string(),
-                    Some(None) => "makes no sense".into(),
-                    None => "nothing".into(),
+                let what = match (b.table.rows[r].get(c), b.table.rows[r].bit(c)) {
+                    (Some(Some(bit)), _) => u8::from(bit).to_string(),
+                    (Some(None), Some(bit)) => format!("damaged, KAT's decoder reads {}", u8::from(bit)),
+                    (Some(None), None) => "makes no sense".into(),
+                    (None, _) => "nothing".into(),
                 };
                 let first = b.slices.iter().position(|s| s.part == b.slices[r].part).unwrap_or(r);
                 words = format!("Bit {}, {} burst {}: {what}", c + 1, b.name(b.slices[r].part), r - first + 1);

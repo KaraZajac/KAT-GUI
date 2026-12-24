@@ -346,7 +346,11 @@ pub fn frame(h: &How) -> String {
 /// The bits a frame is shown by, and whether they are the ones on the air instead of the decoder's.
 fn bits_of(rec: &Recording, frame: usize) -> (Vec<bool>, bool) {
     if let Some(line) = rec.line(frame) {
-        return (line.frame().iter().map(|s| s.bit).collect(), !line.matched);
+        // The first bits can have come in damaged: the decoder knows them, and the frames are lined up with them.
+        let signal = &rec.frames[frame].signal;
+        let long = signal.data_count_bit.min(64);
+        let before = (0..line.missing).map(|k| signal.data >> (long - 1 - k) & 1 == 1);
+        return (before.chain(line.frame().iter().map(|s| s.bit)).collect(), !line.matched);
     }
     // A saved key, or a frame whose bits have no reader: the first 64 are known.
     let signal = &rec.frames[frame].signal;

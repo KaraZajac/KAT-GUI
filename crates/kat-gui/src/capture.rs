@@ -232,7 +232,10 @@ fn lanes(ui: &mut Ui, doc: &mut Doc, p: &Palette) {
         wave::draw(&draw, &doc.rec, &shifted, line_of(a), p.peach, 1.8);
         let mine: Vec<u8> = press.and_then(|i| doc.frame_in_view(i)).and_then(|i| doc.line(i)).map(|l| l.bytes().iter().map(|b| b.value).collect()).unwrap_or_default();
         if let Some(line) = doc.line(other.frame) {
-            bytes(&draw, p, &line, &shifted, body, b, &|i, v| if mine.get(i) == Some(&v) { p.green } else { p.peach });
+            // From the end: the first bytes of either can be missing.
+            let later = mine.len() as isize - line.bytes().len() as isize;
+            let same = |i: usize, v: u8| usize::try_from(i as isize + later).ok().and_then(|k| mine.get(k)) == Some(&v);
+            bytes(&draw, p, &line, &shifted, body, b, &|i, v| if same(i, v) { p.green } else { p.peach });
         }
     }
 }

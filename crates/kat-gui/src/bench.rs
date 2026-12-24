@@ -72,6 +72,9 @@ pub struct Bench {
     clock: Option<(f64, f64)>,
     pub slices: Vec<Slice>,
     bursts: Vec<Burst>,
+    /// Where KAT's decoder says the frame in each begins, and the bits of those frames.
+    frames_at: Vec<Option<reverse::FrameAt>>,
+    lines: HashMap<usize, Option<kat_core::lines::Line>>,
     pub table: Table,
     pub columns: Columns,
     pub fit: Fit,
@@ -120,6 +123,8 @@ impl Bench {
             of,
             names,
             read,
+            frames_at: Vec::new(),
+            lines: HashMap::new(),
             known: Vec::new(),
             pause_us: saved.map_or(usual, |r| r.pause_us),
             rules: start,
@@ -169,12 +174,13 @@ impl Bench {
             self.slices = parts::cut_repeats(rec, std::mem::take(&mut self.slices), &self.rules);
         }
         self.bursts = self.slices.iter().map(|s| Burst { pulses: parts::stored(rec, s.pulses.clone()), press: s.part }).collect();
+        self.frames_at = parts::frames_at(rec, &self.parts, &self.slices, &mut self.lines);
         self.read();
     }
 
     /// Read the bursts by the rules.
     pub fn read(&mut self) {
-        self.table = reverse::read(&self.bursts, &self.rules);
+        self.table = reverse::read_by(&self.bursts, &self.rules, &self.frames_at);
         self.fit = reverse::judge(&self.bursts, &self.rules, &self.table);
         self.lengths = Lengths::of(&self.bursts, &self.rules);
         self.columns = reverse::columns(&self.table, &self.presses(), |p| self.names.get(&p).cloned());
@@ -216,9 +222,10 @@ impl Bench {
 
     /// Whether checksum `i` holds in a row; None: some of the bits it needs are not there.
     pub fn holds(&self, row: usize, i: usize) -> Option<bool> {
-        let r = self.table.rows.get(row).filter(|r| r.at == 0)?;
+        let r = self.table.rows.get(row)?;
         let check = &self.checks.get(i)?.check;
-        Some(check.holds(&check.readable(&r.bits)?))
+        let bits: Vec<Bit> = (0..self.table.columns).map(|c| r.bit(c)).collect();
+        Some(check.holds(&check.readable(&bits)?))
     }
 
     /// The press each burst is of.
@@ -238,8 +245,9 @@ impl Bench {
             return;
         }
         if self.search.is_none() {
-            let frames: Vec<Vec<bool>> = self.frames().into_iter().map(|f| f.2).collect();
-            self.search = Some((self.version, Work::start(move || check::find(&frames))));
+            let sets = reverse::frame_sets(&self.table, &self.presses());
+            let frames: Vec<Vec<Vec<bool>>> = sets.into_iter().map(|s| s.into_iter().map(|f| f.2).collect()).collect();
+            self.search = Some((self.version, Work::start(move || check::find_in(&frames))));
         }
         let Some((version, work)) = &mut self.search else { return };
         let (version, Some(found)) = (*version, work.look(ctx).cloned()) else { return };
@@ -358,7 +366,7 @@ impl Bench {
 
     /// The columns `first..=last` of a row as text: hex where it is whole digits, else the bits.
     pub fn value(&self, row: usize, (first, last): (usize, usize)) -> String {
-        let bits: Option<Vec<bool>> = (first..=last).map(|c| self.table.rows.get(row)?.get(c).flatten()).collect();
+        let bits: Option<Vec<bool>> = (first..=last).map(|c| self.table.rows.get(row)?.bit(c)).collect();
         bits.map_or("?".into(), |b| written(&b))
     }
 
@@ -437,7 +445,8 @@ impl Bench {
                 (press, burst, before) = (press + 1, 0, Some(s.part));
             }
             burst += 1;
-            let bits: String = (0..self.table.columns).map(|c| text(self.table.rows[i].get(c))).collect();
+            let row = &self.table.rows[i];
+            let bits: String = (0..self.table.columns).map(|c| text(row.bit(c).map(Some).or_else(|| row.get(c)))).collect();
             out += &format!("{press},{},{burst},{:.4},{bits}", quoted(self.name(s.part)), rec.starts[s.pulses.start] as f64 / 1e6);
             for f in &self.fields {
                 out += &format!(",{}", self.value(i, (f.first, f.last)));
