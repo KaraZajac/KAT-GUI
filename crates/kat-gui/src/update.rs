@@ -986,8 +986,9 @@ mod tests {
         std::thread::sleep(Duration::from_millis(500));
         assert!(std::fs::write(&exe, "x").is_err(), "it could be overwritten, so this tests nothing");
         let file = |name: &str, bytes: Vec<u8>| Unpacked { name: name.into(), bytes };
-        // One that is not a program: everything is as it was.
-        let broken = [file("kat-gui.exe", b"MZ not a program".to_vec()), file("some.dll", b"broken".to_vec())];
+        // One that is not a program: everything is as it was. (Without "MZ" at its beginning, for which Windows can show a
+        // box about 16-bit programs, and wait for somebody to close it.)
+        let broken = [file("kat-gui.exe", b"not a program".to_vec()), file("some.dll", b"broken".to_vec())];
         put_in_place(&exe, &broken, Version::current()).unwrap_err();
         assert!(std::fs::metadata(&exe).unwrap().len() > 1_000_000 && std::fs::read(&dll).unwrap() == b"old" && !old.exists());
         // The new one.
