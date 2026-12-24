@@ -1395,10 +1395,11 @@ fn what_a_radio_hears_is_shown_and_can_be_looked_at() {
     click(&mut h, "125 kHz");
     assert_eq!(h.state().radios.front().sight.zoom, 2.0);
     // With no tab open, the other screens show what was heard.
-    while !h.state().docs.is_empty() {
+    for _ in 0..h.state().docs.len() {
         let name = h.state().docs[0].rec.name.clone();
         click(&mut h, &format!("Close {name}"));
     }
+    assert!(h.state().docs.is_empty());
     click(&mut h, "Waterfall");
     click(&mut h, "Session");
     assert!(h.state().docs.len() == 1 && h.state().docs[0].is_live());
