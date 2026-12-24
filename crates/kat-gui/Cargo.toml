@@ -22,6 +22,14 @@ serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 # Notes are kept per recording, under the hash of its contents.
 sha2 = "0.10"
+# Updates from the GitHub releases (src/update.rs), as KAT's: HTTPS with rustls over ring and Mozilla's root certificates
+# (webpki-roots), so neither OpenSSL nor the system's certificate store is needed; the archive is checked against its
+# SHA-256 and unpacked in memory (.tar.gz for Linux and macOS, .zip for Windows).
+ureq = { version = "3.6", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+flate2 = "1"
+tar = { version = "0.4", default-features = false }
+zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
 dirs = "5.0"
 
 [features]

@@ -1,5 +1,6 @@
-//! The Settings screen: the key files KAT-GUI shares with KAT, and what the program is.
+//! The Settings screen: what the program is and whether there is a newer one, and the key files it shares with KAT.
 
+use crate::news::News;
 use crate::theme::{bold, mono, table, warning, Palette};
 use eframe::egui::{self, Button, CentralPanel, Id, Margin, Panel, RichText, ScrollArea, TextEdit, Ui};
 use kat_core::keystore::files::{self, Held, KeyFile};
@@ -33,7 +34,7 @@ fn look(dir: &Path) -> Vec<Option<Held>> {
     files::look(dir).into_iter().map(|(_, held)| held).collect()
 }
 
-pub fn show(ui: &mut Ui, desk: &mut Desk, p: &Palette) {
+pub fn show(ui: &mut Ui, desk: &mut Desk, news: &mut News, p: &Palette) {
     Panel::right("settings-side").exact_size(360.0).resizable(false).frame(egui::Frame::new().fill(p.mantle).inner_margin(Margin::same(18))).show(ui, |ui| {
         ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| side(ui, desk, p));
     });
@@ -41,6 +42,7 @@ pub fn show(ui: &mut Ui, desk: &mut Desk, p: &Palette) {
         ui.spacing_mut().item_spacing.y = 8.0;
         ui.label(RichText::new("Settings").font(bold(28.0)));
         about(ui, p);
+        news.settings(ui, p);
         ui.add_space(10.0);
         ui.horizontal(|ui| {
             ui.label(RichText::new("Key files").font(bold(16.0)));

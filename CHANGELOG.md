@@ -39,6 +39,8 @@ All notable changes to KAT-GUI are documented here.
   were published of it.
 - **Protocols**: what KAT knows of every protocol it reads, and the remotes heard that use it.
 - **Settings**: the key files KAT-GUI shares with KAT, what is in each, and a line to add to one.
+- KAT-GUI says at its start when a newer version is out, shows what is new in it, and installs it when you want that. It
+  asks GitHub for that, which can be switched off in Settings. `kat-gui --update` does the same on the command line.
 - Several radios at once, each with its own frequency, settings and time line.
 - Hopping between frequencies: the radio listens on several in turn, and stays on one while a signal is on the air and for
   a while after a remote was read.

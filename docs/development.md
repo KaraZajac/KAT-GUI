@@ -31,6 +31,7 @@ In `crates/kat-gui/src`:
 | `library.rs` | Remotes: every remote that was heard, those that are kept, their cars, and importing recordings |
 | `keep.rs` | The window that saves one press to a file of its own |
 | `lanes.rs`, `wave.rs`, `time.rs`, `theme.rs` | What all screens share: lanes, the carrier's line, the stretch of time on screen, colours and fonts |
+| `update.rs`, `news.rs` | Newer versions: finding, checking and installing one, which is KAT's `src/update.rs` with this program's names (what is fixed in one belongs in the other); and the line, the window and the settings about it |
 | `doc.rs`, `notes.rs` | An open recording and how it is being looked at (`decrypt_psa` searches a Peugeot / Citroën remote's key on open and reads its presses); what the user writes about it |
 | `app.rs` | Which recordings are open, which screen is shown, opening files |
 
@@ -49,7 +50,7 @@ ln -s /path/to/KAT-Recordings IMPORTS
 
 The interface is tested without a window, and without a radio: a recording is played instead, what is sent goes to
 the test (`How::sink`), and no radio that is plugged in is touched. The tests share one set of keys, so none of them
-loads a key file (`Start::keys` stays empty). A few tools are kept among the tests:
+loads a key file (`Start::keys` stays empty), and none asks GitHub for a newer version (`Start::updates`). A few tools are kept among the tests:
 
 ```
 # Draw the screens into a folder, to look at or for the README
@@ -60,6 +61,9 @@ KAT_GUI_SHOTS=/tmp/shots KAT_OPEN=/path/to/recording.sub cargo test screens_of -
 KAT_GUI_SHOTS=/tmp/shots cargo test shots_of_codes -- --ignored
 # Every button of every remote in the library: whether its next code is that button's, and comes after the newest press
 cargo test imports_encode_round_trip -- --ignored --nocapture
+# A new version: the line, the window and Settings; and downloading the newest one from GitHub into a folder of its own
+KAT_GUI_SHOTS=/tmp/shots cargo test shots_of_a_new_version -- --ignored
+cargo test from_github -- --ignored
 # The Recover key button and the progress panel
 KAT_GUI_SHOTS=/tmp/shots cargo test shots_of_recovery -- --ignored
 # The whole way: recover a Jaguar Land Rover fob's key and decode its recording with it (a real ~1-minute search)
@@ -83,3 +87,27 @@ cargo test a_real_radio_sends -- --ignored --nocapture
 
 What a folder of recordings opens to (presses, frames, bursts, and how many frames have their bits placed) is
 printed by kat-core: `KAT_OPEN=/path/to/folder cargo test open_them -- --ignored --nocapture`.
+
+## Releases
+
+CI (`.github/workflows/ci.yml`) tests every push to `main` on Linux and on Windows. `release.yml` builds
+the archives for Linux (Intel and ARM), macOS and Windows and attaches them to a release when that is published. Started by
+hand it builds them as a trial, which publishes nothing:
+
+```
+gh workflow run release.yml
+```
+
+A release:
+
+1. Set the version in `crates/kat-gui/Cargo.toml`, run `cargo check` so that `Cargo.lock` has it too, and give *Unreleased*
+   in the changelog that version and the date.
+2. Push that to `main`, and wait for CI.
+3. Tag it with a `v` before the version, and publish: `git tag -a v0.2.0 -m "..."`, `git push origin v0.2.0`,
+   `gh release create v0.2.0 --verify-tag --title "..." --notes-file notes.md`. The notes are what the changelog says of
+   it. KAT-GUI shows them in its window as titles, points and paragraphs, so they need nothing else of Markdown.
+4. Some minutes later the release has eight files, an archive and its `.sha256` for each platform. `cargo test from_github --
+   --ignored` downloads the one for this computer as the program does.
+
+Every KAT-GUI looks for the newest release, never a draft or a pre-release, and installs an archive only when its SHA-256 is
+the one the release gives and the binary in it says that it is that version.

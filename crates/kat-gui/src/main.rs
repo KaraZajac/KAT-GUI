@@ -17,6 +17,7 @@ mod keep;
 mod lanes;
 mod library;
 mod live;
+mod news;
 mod notes;
 mod playback;
 mod protocols;
@@ -33,6 +34,7 @@ mod tests;
 mod theme;
 mod time;
 mod tx;
+mod update;
 mod waterfall;
 mod wave;
 mod widths;
@@ -44,6 +46,7 @@ const HELP: &str = "KAT-GUI, the desktop interface of KAT
 
 Usage: kat-gui [RECORDING]...
        kat-gui --play RECORDING
+       kat-gui --update
 
 Opens Flipper .sub files, KAT's .fob files, and IQ recordings (.cs8, .cu8,
 .cf32, .C8, .C16).
@@ -52,7 +55,11 @@ what SoapySDR drives. A HackRF and a Flipper Zero can send too, from the
 screen Edit.
 
 --play offers an IQ recording beside the radios, and plays it as if one heard it.
-Give it several times to play several recordings at once, each as a radio.";
+Give it several times to play several recordings at once, each as a radio.
+
+--update installs the newest KAT-GUI from its GitHub releases, as the program
+offers by itself when there is one. Where only an administrator may write, it
+has to be run by one.";
 
 /// Where recordings of the radio go: a folder KAT among the user's documents.
 fn recordings() -> Option<PathBuf> {
@@ -69,7 +76,7 @@ fn main() -> eframe::Result {
     if std::env::args_os().nth(1).is_some_and(|a| a == kat_radio::SOAPY_HELPER_FLAG) {
         std::process::exit(kat_radio::soapy_helper_main(std::env::args_os().skip(2).map(|a| a.to_string_lossy().into_owned())));
     }
-    let mut start = app::Start { dir: notes::data_dir(), recordings: recordings(), keys: keys(), ..Default::default() };
+    let mut start = app::Start { dir: notes::data_dir(), recordings: recordings(), keys: keys(), updates: Some(news::GITHUB), ..Default::default() };
     let mut args = std::env::args_os().skip(1);
     while let Some(arg) = args.next() {
         match arg.to_str() {
@@ -88,9 +95,11 @@ fn main() -> eframe::Result {
                 println!("kat-gui {}", env!("CARGO_PKG_VERSION"));
                 return Ok(());
             }
+            Some("--update") => std::process::exit(update::run_cli()),
             _ => start.files.push(PathBuf::from(arg)),
         }
     }
+    update::remove_old_files();
     let window = egui::ViewportBuilder::default()
         .with_title("KAT-GUI")
         // The name of the desktop file: Wayland finds the window's icon by it.

@@ -7,6 +7,7 @@ use crate::doc::{load, Doc, Loaded, Subject};
 use crate::library::{self, Library, Remote};
 use crate::notes::Mark;
 use crate::keep::{Done, Keeping};
+use crate::news::{self, News};
 use crate::radio::{How, Tuning};
 #[cfg(test)]
 use crate::radio::Radio;
@@ -77,11 +78,13 @@ struct Settings {
     window: f64,
     brightness: f32,
     contrast: f32,
+    /// Ask at every start whether there is a newer KAT-GUI.
+    updates: bool,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { flavour: Flavour::default(), tuning: Tuning::default(), radio: String::new(), more: Vec::new(), window: 10.0, brightness: 1.0, contrast: 1.0 }
+        Self { flavour: Flavour::default(), tuning: Tuning::default(), radio: String::new(), more: Vec::new(), window: 10.0, brightness: 1.0, contrast: 1.0, updates: true }
     }
 }
 
@@ -96,6 +99,8 @@ pub struct Start {
     /// The folder with the user's own keys; None: KAT's are used alone.
     pub keys: Option<PathBuf>,
     pub radio: How,
+    /// Where newer versions come from; None: none are looked for.
+    pub updates: Option<news::Source>,
 }
 
 /// A line for the user, until it is closed.
@@ -165,11 +170,13 @@ pub struct App {
     keys_dir: Option<PathBuf>,
     /// A key search that is running; one at a time.
     pub recovery: Option<recover::Recovery>,
+    /// Whether there is a newer KAT-GUI.
+    news: News,
 }
 
 impl App {
     pub fn new(ctx: &Context, start: Start) -> Self {
-        let Start { files, dir, recordings, keys, radio: how } = start;
+        let Start { files, dir, recordings, keys, radio: how, updates } = start;
         let keys_dir = keys.clone();
         // Before anything is read with them.
         if let Some(dir) = &keys {
@@ -204,6 +211,7 @@ impl App {
             codes: Codes::new(dir.as_deref()),
             keys_dir,
             recovery: None,
+            news: News::new(ctx, updates, settings.updates),
             dir,
             recordings,
             radios: {
@@ -450,7 +458,7 @@ impl App {
         let mut radios = self.radios.saved();
         let first = radios.remove(0);
         let sight = &self.radios.front().sight;
-        let now = Settings { flavour: self.flavour, tuning: first.tuning, radio: first.radio, more: radios, window: sight.window, brightness: sight.brightness, contrast: sight.contrast };
+        let now = Settings { flavour: self.flavour, tuning: first.tuning, radio: first.radio, more: radios, window: sight.window, brightness: sight.brightness, contrast: sight.contrast, updates: self.news.at_start };
         if now == self.written {
             return;
         }
@@ -876,7 +884,7 @@ impl App {
                 if open.clicked() {
                     self.choose_files(ui.ctx(), For::Opening);
                 }
-                if theme::icon(ui, p, "Settings", "Settings: your key files, and what KAT-GUI is", self.screen == Screen::Settings, theme::sliders).clicked() {
+                if theme::icon(ui, p, "Settings", "Settings: new versions, and your key files", self.screen == Screen::Settings, theme::sliders).clicked() {
                     self.screen = Screen::Settings;
                 }
                 let other = self.flavour.other();
@@ -1043,6 +1051,9 @@ impl eframe::App for App {
         self.save_library(false);
         self.hear_from_radios();
         self.poll_recovery(ctx);
+        if let Some(e) = self.news.arrivals() {
+            self.complain(e);
+        }
         if let Some(dir) = &self.dir {
             self.radios.keep(&dir.join("heard"), false);
         }
@@ -1077,6 +1088,8 @@ impl eframe::App for App {
             });
         }
         self.recovering(ui, p);
+        self.news.line(ui, p);
+        self.news.window(ui.ctx(), p);
         let (screen, flavour) = (self.screen, self.flavour);
         if screen.is_live() {
             if !self.left.is_empty() && self.recordings.is_some() {
@@ -1084,7 +1097,7 @@ impl eframe::App for App {
             }
             let into = self.recordings.clone();
             self.radios.find();
-            if ui.input(|i| i.key_pressed(egui::Key::Space)) && ui.memory(|m| m.focused().is_none()) {
+            if ui.input(|i| i.key_pressed(egui::Key::Space)) && ui.memory(|m| m.focused().is_none()) && !self.news.is_open() {
                 self.radios.toggle(false);
             }
             // The time line runs along.
@@ -1119,7 +1132,7 @@ impl eframe::App for App {
                     self.screen = Screen::Remotes;
                 }
             }
-            _ if screen == Screen::Settings => settings::show(ui, &mut self.keys, p),
+            _ if screen == Screen::Settings => settings::show(ui, &mut self.keys, &mut self.news, p),
             Some(doc) => match screen {
                 Screen::Capture | Screen::Live | Screen::Waterfall | Screen::Remotes | Screen::Protocols | Screen::Settings => {
                     from_capture = capture::show(ui, doc, &self.library, p, self.recordings.is_some());
@@ -1226,5 +1239,6 @@ impl eframe::App for App {
         self.save_notes(true);
         self.save_library(true);
         self.save_settings();
+        self.news.finish();
     }
 }

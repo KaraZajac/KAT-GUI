@@ -1,0 +1,77 @@
+# Build and test KAT-GUI on every push and pull request.
+# The interface is tested without a window and without a radio. The decoders and radios are kat-core's, whose own CI
+# decodes every recording.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      # Some tests open recordings of the library (docs/development.md).
+      - uses: actions/checkout@v7
+        with:
+          repository: KaraZajac/KAT-Recordings
+          path: IMPORTS
+
+      - name: Install native libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends pkg-config libhackrf-dev libusb-1.0-0-dev
+
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Test
+        run: cargo test --locked
+
+      - name: Build without the HackRF library
+        run: cargo check --locked --no-default-features --features gpl-tuners
+
+  # Windows x64 with MSYS2's UCRT64 environment, which packages Rust, libusb and the HackRF library: what the releases
+  # are built with.
+  windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/checkout@v7
+        with:
+          repository: KaraZajac/KAT-Recordings
+          path: IMPORTS
+
+      - name: Install MSYS2 with Rust, libusb and the HackRF library
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          pacboy: >-
+            toolchain:p
+            rust:p
+            pkgconf:p
+            libusb:p
+            hackrf:p
+
+      - name: Test
+        run: cargo test --locked

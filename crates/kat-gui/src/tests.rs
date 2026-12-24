@@ -100,11 +100,11 @@ fn pretended() -> kat_radio::devices::Discovery {
 fn start_sending(file: PathBuf, dir: Option<PathBuf>, speed: f64) -> (Harness<'static, App>, std::sync::mpsc::Receiver<crate::radio::Message>) {
     let (sink, sent) = std::sync::mpsc::channel();
     let radio = How { discover: pretended, sink: Some(sink), speed, ..How::default() };
-    (start_with(Start { files: vec![file], recordings: dir.as_ref().map(|d| d.join("recordings")), dir, radio, keys: None }), sent)
+    (start_with(Start { files: vec![file], recordings: dir.as_ref().map(|d| d.join("recordings")), dir, radio, keys: None, updates: None }), sent)
 }
 
 fn start(files: Vec<PathBuf>, dir: Option<PathBuf>) -> Harness<'static, App> {
-    start_with(Start { files, recordings: dir.as_ref().map(|d| d.join("recordings")), dir, keys: None, radio: How { discover: no_radio, ..How::default() } })
+    start_with(Start { files, recordings: dir.as_ref().map(|d| d.join("recordings")), dir, keys: None, radio: How { discover: no_radio, ..How::default() }, updates: None })
 }
 
 fn start_with(start: Start) -> Harness<'static, App> {
@@ -2274,6 +2274,153 @@ fn a_jlr_key_is_recovered_and_applied() {
     assert!(std::fs::read_to_string(dir.join("keys/jlr_keys")).unwrap().contains(':'), "the key is saved");
     drop(h);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A GitHub that is made up here: KAT-GUI 99.1.0 is out, or what the test wants. Nothing is asked for and nothing installed.
+mod github {
+    use crate::news::Source;
+    use crate::update::{parse_release, Installed, Release, Version};
+    use anyhow::{anyhow, Result};
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicU32, Ordering};
+    use std::time::Duration;
+
+    pub const NOTES: &str = "## v99.1.0 — Signals from the future\\n\\nWhat it is about, in\\ntwo lines.\\n\\n### Added\\n\\n- **Time travel**: a press is shown before the button is\\n  pressed, see [the page](https://example.org/x).\\n- A second point, with `code` in it.\\n\\n### Fixed\\n\\n- Nothing. There was nothing to fix.";
+
+    fn release(version: &str, platform: &str) -> Release {
+        let file = "kat-gui-v99.1.0-x86_64-linux.tar.gz";
+        parse_release(&format!(r#"{{"tag_name":"v{version}","assets":[{{"name":"{file}"}},{{"name":"{file}.sha256"}}],"body":"{NOTES}"}}"#), Some(platform)).unwrap()
+    }
+
+    fn there() -> Result<PathBuf> {
+        Ok(PathBuf::from("/opt/kat-gui"))
+    }
+
+    pub const NEWER: Source = Source {
+        latest: |_: Duration| Ok(release("99.1.0", "x86_64-linux")),
+        updatable: there,
+        install: |r, tell| {
+            tell(4_000_000, 8_000_000);
+            std::thread::sleep(Duration::from_millis(400));
+            tell(8_000_000, 8_000_000);
+            Ok(Installed { version: r.version, path: there()? })
+        },
+    };
+    pub const BROKEN: Source = Source { install: |_, _| Err(anyhow!("cannot write to /opt: permission denied")), ..NEWER };
+    pub const FROM_SOURCE: Source = Source { updatable: || Err(anyhow!("this KAT-GUI was built from source")), ..NEWER };
+    /// Its files are still being built.
+    pub const TOO_EARLY: Source = Source { latest: |_| Ok(release("99.1.0", "aarch64-macos")), ..NEWER };
+    pub const NEWEST: Source = Source { latest: |_| Ok(release(&Version::current().to_string(), "x86_64-linux")), ..NEWER };
+    pub static ASKED: AtomicU32 = AtomicU32::new(0);
+    /// No network; how often it was asked.
+    pub const SILENT: Source = Source {
+        latest: |_| {
+            ASKED.fetch_add(1, Ordering::SeqCst);
+            Err(anyhow!("cannot reach GitHub (no network?)"))
+        },
+        ..NEWER
+    };
+}
+
+fn start_with_github(source: crate::news::Source, dir: Option<PathBuf>) -> Harness<'static, App> {
+    start_with(Start { updates: Some(source), dir, radio: How { discover: no_radio, ..How::default() }, ..Start::default() })
+}
+
+/// A newer version is told about at the start, with what is new in it, and installed when the user wants that.
+#[test]
+fn a_new_version_is_offered_and_installed() {
+    let mut h = start_with_github(github::NEWER, None);
+    until_says(&mut h, "KAT-GUI 99.1.0 is out. This is ");
+    click(&mut h, "Not now");
+    assert!(says(&h, "99.1.0").is_none(), "it was put away");
+    // It is still there in Settings.
+    click(&mut h, "Settings");
+    assert!(says(&h, "KAT-GUI 99.1.0 is out.").is_some());
+    click(&mut h, "See what is new");
+    for words in ["v99.1.0 — Signals from the future", "What it is about, in two lines.", "Time travel: a press is shown before the button is pressed, see the page.", "A second point, with code in it."] {
+        assert!(h.query_by_label(words).is_some(), "{words}");
+    }
+    click(&mut h, "Close");
+    assert!(h.query_by_label("Install").is_none());
+    click(&mut h, "See what is new");
+    click(&mut h, "Install");
+    until_says(&mut h, "Downloading KAT-GUI 99.1.0, 50%");
+    until_says(&mut h, "KAT-GUI 99.1.0 is installed. Close KAT-GUI and open it again to use it.");
+    assert!(h.query_by_label("What is new").is_none() && h.query_by_label("Install").is_none(), "once is enough");
+    click(&mut h, "Dismiss");
+    assert!(says(&h, "is installed.").is_none() && says(&h, "starts the next time").is_some());
+}
+
+/// What goes wrong with it is said, and it can be tried again. What cannot work is said before anything is downloaded.
+#[test]
+fn a_new_version_that_cannot_be_installed_says_why() {
+    let mut h = start_with_github(github::BROKEN, None);
+    until_says(&mut h, "is out. This is ");
+    click(&mut h, "What is new");
+    click(&mut h, "Install");
+    until_says(&mut h, "KAT-GUI 99.1.0 was not installed: cannot write to /opt: permission denied.");
+    assert!(h.query_by_label("What is new").is_some());
+    for (source, why) in [(github::FROM_SOURCE, "this KAT-GUI was built from source"), (github::TOO_EARLY, "It has no download for this computer yet")] {
+        let mut h = start_with_github(source, None);
+        until_says(&mut h, "is out. This is ");
+        click(&mut h, "What is new");
+        assert!(says(&h, why).is_some() && h.query_by_label("Install").is_none(), "{why}");
+    }
+}
+
+/// Without a network nothing is said at the start, and the reason when the user asks. It is not asked at the start once that
+/// is switched off, nor by a program that was given nobody to ask.
+#[test]
+fn whether_there_is_a_new_version_is_asked_as_the_user_wants() {
+    use std::sync::atomic::Ordering;
+    let dir = temp("versions");
+    let mut h = start_with_github(github::SILENT, Some(dir.clone()));
+    click(&mut h, "Settings");
+    until(&mut h, "it was not asked", &|_| github::ASKED.load(Ordering::SeqCst) == 1);
+    std::thread::sleep(Duration::from_millis(50));
+    h.run_steps(3);
+    assert!(says(&h, "There was no answer").is_none() && h.state().told().is_empty());
+    click(&mut h, "Look for a new version");
+    until_says(&mut h, "There was no answer: cannot reach GitHub");
+    assert_eq!(github::ASKED.load(Ordering::SeqCst), 2);
+    click(&mut h, "Look for one whenever KAT-GUI starts");
+    drop(h);
+    let mut h = start_with_github(github::SILENT, Some(dir.clone()));
+    click(&mut h, "Settings");
+    std::thread::sleep(Duration::from_millis(50));
+    h.run_steps(3);
+    assert_eq!(github::ASKED.load(Ordering::SeqCst), 2, "it was switched off");
+    drop(h);
+    let mut h = start_with_github(github::NEWEST, None);
+    click(&mut h, "Settings");
+    until_says(&mut h, "This is the newest one.");
+    let mut h = start(Vec::new(), None);
+    click(&mut h, "Settings");
+    assert!(h.query_by_label("Look for a new version").is_none());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Pictures of a new version: the line, the window, and Settings.
+#[test]
+#[ignore = "draws pictures into KAT_GUI_SHOTS"]
+fn shots_of_a_new_version() {
+    for (flavour, colours) in [("mocha", None), ("latte", Some("Latte"))] {
+        let mut h = start_with_github(github::NEWER, None);
+        if let Some(c) = colours {
+            click(&mut h, c);
+        }
+        until_says(&mut h, "is out. This is ");
+        shot(&mut h, &format!("version-line-{flavour}"));
+        click(&mut h, "What is new");
+        shot(&mut h, &format!("version-window-{flavour}"));
+        click(&mut h, "Close");
+        click(&mut h, "Settings");
+        shot(&mut h, &format!("version-settings-{flavour}"));
+        click(&mut h, "See what is new");
+        click(&mut h, "Install");
+        until_says(&mut h, "50%");
+        shot(&mut h, &format!("version-installing-{flavour}"));
+    }
 }
 
 /// A picture of the hop controls.

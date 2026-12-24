@@ -1,0 +1,148 @@
+# Build KAT-GUI for every platform and attach it to a GitHub release.
+#
+# Runs when a release is published. By hand it builds the branch it is started on, as a trial: the files are kept with the
+# run and nothing is published. With a tag it builds and attaches the files of that release once more:
+#   gh workflow run release.yml
+#   gh workflow run release.yml -f tag=v0.1.0
+#
+# The program updates itself from these files (crates/kat-gui/src/update.rs): their names, the .sha256 beside each, and the
+# name of the binary in them are what it looks for.
+#
+# Linux builds use Ubuntu 22.04 (glibc 2.35), so the binaries also run on older distributions such as Debian 12. At run
+# time KAT-GUI needs the HackRF library (libhackrf.so.0 / libhackrf.0.dylib) and libusb. The Windows build comes from
+# MSYS2's UCRT64 environment and carries those DLLs next to kat-gui.exe.
+name: Release binaries
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: The release to attach the files to (such as v0.1.0). Empty for a trial
+        required: false
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: ${{ matrix.target }}
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: ${{ matrix.shell }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-22.04
+            target: x86_64-linux
+            shell: bash
+          - os: ubuntu-22.04-arm
+            target: aarch64-linux
+            shell: bash
+          - os: macos-latest
+            target: aarch64-macos
+            shell: bash
+          - os: windows-latest
+            target: x86_64-windows
+            shell: msys2 {0}
+    env:
+      TAG: ${{ github.event.release.tag_name || inputs.tag }}
+      # The folder and the archive.
+      NAME: kat-gui-${{ github.event.release.tag_name || inputs.tag || 'trial' }}-${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.TAG }}
+
+      - name: Install native libraries (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends pkg-config libhackrf-dev libusb-1.0-0-dev
+
+      - name: Install native libraries (macOS)
+        if: runner.os == 'macOS'
+        run: brew install hackrf libusb pkg-config
+
+      - name: Install MSYS2 with Rust, libusb and the HackRF library (Windows)
+        if: runner.os == 'Windows'
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: zip
+          pacboy: >-
+            toolchain:p
+            rust:p
+            pkgconf:p
+            libusb:p
+            hackrf:p
+
+      - name: Install Rust
+        if: runner.os != 'Windows'
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+
+      - name: Build
+        run: cargo build --release --locked
+
+      # An update is put in place only if the new binary says that it is the version of the release.
+      - name: Check that the binary starts, and is the version of the tag
+        run: |
+          said=$(./target/release/kat-gui --version)
+          echo "$said"
+          [ -z "$TAG" ] || [ "$said" = "kat-gui ${TAG#v}" ]
+
+      - name: Package
+        run: |
+          mkdir -p "dist/$NAME"
+          cp README.md LICENSE COPYING CHANGELOG.md crates/kat-gui/assets/fonts/*-OFL.txt "dist/$NAME/"
+          case "$NAME" in
+            *-windows)
+              cp target/release/kat-gui.exe "dist/$NAME/"
+              # The DLLs it loads from MSYS2: libhackrf, libusb and what they need.
+              ldd target/release/kat-gui.exe | awk '$3 ~ /^\/ucrt64\// {print $3}' | sort -u | xargs -r cp -t "dist/$NAME/"
+              ;;
+            *-linux) cp target/release/kat-gui crates/kat-gui/assets/kat-gui.svg crates/kat-gui/assets/kat-gui.desktop "dist/$NAME/" ;;
+            *) cp target/release/kat-gui "dist/$NAME/" ;;
+          esac
+          ls -l "dist/$NAME"
+          cd dist
+          case "$NAME" in
+            *-windows) zip -qr "$NAME.zip" "$NAME" && sha256sum "$NAME.zip" > "$NAME.zip.sha256" ;;
+            *) tar -czf "$NAME.tar.gz" "$NAME" && shasum -a 256 "$NAME.tar.gz" > "$NAME.tar.gz.sha256" ;;
+          esac
+          cat ./*.sha256
+
+      # (PowerShell waits for a program with a window only when it reads what that says.)
+      - name: Check that the packaged binary starts outside MSYS2 (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $said = & "dist/$env:NAME/kat-gui.exe" --version | Out-String
+          "$said"
+          if (-not $said.StartsWith("kat-gui ")) { exit 1 }
+
+      - name: Keep the files with the run
+        if: env.TAG == ''
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ env.NAME }}
+          path: |
+            dist/*.tar.gz
+            dist/*.zip
+            dist/*.sha256
+
+      - name: Attach the files to the release
+        if: env.TAG != ''
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          shopt -s nullglob
+          gh release upload "$TAG" dist/*.tar.gz dist/*.zip dist/*.sha256 --clobber
