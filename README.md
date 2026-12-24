@@ -9,7 +9,7 @@ It works like a logic analyzer, with KAT's protocol decoders underneath.
 It listens with a radio, opens saved recordings, changes a signal bit by bit, and sends it. **[Downloads](#install)** are
 there for Linux, Windows and macOS.
 
-KAT-GUI is new. 2.0.0 is its first release, and has the number of KAT and
+KAT-GUI is new: its first release was 2.0.0. It has the number of KAT and
 [KAT Mobile](https://github.com/KaraZajac/KAT-Mobile), whose decoders it shares. It is used on Linux, and it has received
 with a HackRF One on Windows. On macOS only its window has been seen so far: tell us
 [how it goes there](https://github.com/KaraZajac/KAT-GUI/issues).
