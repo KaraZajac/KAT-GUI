@@ -140,22 +140,28 @@ pub fn build(protocol: &str, from: &DecodedSignal, want: Want, recorded: &[Level
         Want::Button(b) => Some(b),
     };
     let mut registry = tx_engine();
-    let upload = {
-        let p = registry.get(protocol).ok_or_else(|| format!("Protocol {protocol} is not supported for encoding."))?;
-        if !p.supports_encoding() {
-            return Err(format!("Protocol {protocol} does not support encoding."));
+    if !registry.get(protocol).ok_or_else(|| format!("Protocol {protocol} is not supported for encoding."))?.supports_encoding() {
+        return Err(format!("Protocol {protocol} does not support encoding."));
+    }
+    // The remote's own bit clock, as the protocol reads it from the capture's pulses (PSA's fast
+    // remotes build the whole frame at it, the others are re-timed within a few percent); the
+    // encoder's nominal timing without pulses.
+    let clock = if recorded.is_empty() { None } else { registry.get(protocol).and_then(|p| p.tx_clock(&from, recorded)) };
+    let mut upload = build_at(&mut registry, protocol, &from, button, clock).ok_or_else(|| format!("{protocol}: the encoder made no frame for this capture."))?;
+    let mut sent = sent_frame(&mut registry, protocol, &from, button, &upload);
+    // If re-timing to the capture's clock left a frame the decoder no longer reads — an unreliable
+    // clock measured off a noisy or part capture — send at the protocol's nominal timing instead,
+    // which it does read (and which is close to any real remote's). Found over the library on a few
+    // captures (Ford V0, Suzuki V0, Doitrand, Roger). KAT's `app/tx.rs` and Mobile's `mobile_tx.rs`
+    // fall back the same way, so the three stay in step.
+    if sent.is_none() && clock.is_some() {
+        if let Some(nominal) = build_at(&mut registry, protocol, &from, button, None) {
+            if let Some(s) = sent_frame(&mut registry, protocol, &from, button, &nominal) {
+                upload = nominal;
+                sent = Some(s);
+            }
         }
-        // The remote's own bit clock, as the protocol reads it from the capture's pulses (PSA's fast
-        // remotes build the whole frame at it, the others are re-timed within a few percent); the
-        // encoder's nominal timing without pulses.
-        let clock = if recorded.is_empty() { None } else { p.tx_clock(&from, recorded) };
-        let built = match button {
-            Some(b) => protocols::transmission_native(p, &from, b, None, clock),
-            None => protocols::transmission(p, &from, None, None, clock),
-        };
-        built.ok_or_else(|| format!("{protocol}: the encoder made no frame for this capture."))?
-    };
-    let sent = sent_frame(&mut registry, protocol, &from, button, &upload);
+    }
     // A car command (only when the remote is sent those, not its own native buttons).
     let command = button.filter(|_| gate_buttons::tx_buttons(protocol, &from).is_empty());
     // A command the remote has no button for: its encoder keeps the captured one, so "Panic" on a
@@ -185,6 +191,17 @@ pub fn build(protocol: &str, from: &DecodedSignal, want: Want, recorded: &[Level
     // The capture advances to the frame sent when its code rolled, so the next send is the one after.
     let advanced = sent.filter(|s| advances(&registry, protocol, &from, s));
     Ok(Built { upload, label, advanced })
+}
+
+/// The encoder's upload for `button` (None: the captured button's next code) at the bit clock `clock`
+/// (None: the protocol's nominal timing). The two timings [`build`] tries: the capture's measured
+/// clock first, then nominal as a fallback when the first does not read back.
+fn build_at(registry: &mut ProtocolRegistry, protocol: &str, from: &DecodedSignal, button: Option<u8>, clock: Option<f32>) -> Option<Vec<LevelDuration>> {
+    let p = registry.get(protocol)?;
+    match button {
+        Some(b) => protocols::transmission_native(p, from, b, None, clock),
+        None => protocols::transmission(p, from, None, None, clock),
+    }
 }
 
 /// `upload` on air, sent twice with a gap as the transmitter repeats it: adjacent pulses of the same
@@ -292,5 +309,89 @@ mod tests {
         assert!(!acts.encodes);
         assert!(acts.buttons.is_empty());
         assert!(acts.refusal.is_some_and(|w| w.contains("Ford V3")));
+    }
+
+    /// Over the whole library (`../../IMPORTS`): every remote the Edit panel would offer "Send next
+    /// code" for builds an upload, and that upload decodes back as the same remote — through KAT-GUI's
+    /// own path, with the clock measured from one frame as the panel does. The sweep that caught the
+    /// Ford V0 clock bug. Run with:
+    /// `cargo test -p kat-gui imports_encode_round_trip -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "walks the whole IMPORTS library"]
+    fn imports_encode_round_trip() {
+        let root = std::path::Path::new("../../IMPORTS");
+        if !root.exists() {
+            eprintln!("Skip: IMPORTS not found (run from the crate root)");
+            return;
+        }
+        let mut subs = Vec::new();
+        collect_subs(root, &mut subs);
+        subs.sort();
+
+        let mut reg = ProtocolRegistry::new();
+        let mut seen: std::collections::HashSet<(String, Option<u32>)> = std::collections::HashSet::new();
+        let (mut remotes, mut built) = (0usize, 0usize);
+        let mut failures: Vec<String> = Vec::new();
+
+        for path in &subs {
+            let Ok(rec) = kat_core::recording::open(path) else { continue };
+            for part in kat_core::parts::parts(&rec) {
+                let Some(f) = part.copies.iter().find_map(|c| c.frame) else { continue };
+                let frame = &rec.frames[f];
+                let (protocol, from) = (frame.protocol.clone(), frame.signal.clone());
+                // One remote (protocol + serial) is enough; its first press stands for the rest.
+                if !seen.insert((protocol.clone(), from.serial)) {
+                    continue;
+                }
+                if !actions(&protocol, &from).encodes {
+                    continue;
+                }
+                remotes += 1;
+                let clock_pulses = rec.pulses[frame.pulses.clone()].to_vec();
+                let Ok(out) = build(&protocol, &from, Want::Next, &clock_pulses) else {
+                    failures.push(format!("{protocol} sn={:X?}: build refused ({})", from.serial, path.display()));
+                    continue;
+                };
+                built += 1;
+                if !decodes_back(&mut reg, &protocol, from.serial, &out.upload, rec.frequency) {
+                    failures.push(format!("{protocol} sn={:X?} cnt={:?}: the next code does not decode back ({})", from.serial, from.counter, path.display()));
+                }
+            }
+        }
+        eprintln!("{} recordings, {remotes} encoder-capable remotes, {built} built, {} round-tripped", subs.len(), built - failures.iter().filter(|f| f.contains("decode back")).count());
+        for f in &failures {
+            eprintln!("  {f}");
+        }
+        assert!(failures.is_empty(), "{} encoder-capable remotes did not encode a sendable next code", failures.len());
+    }
+
+    /// All `.sub` files under `dir`, recursively.
+    fn collect_subs(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+        let Ok(entries) = std::fs::read_dir(dir) else { return };
+        for e in entries.flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                collect_subs(&p, out);
+            } else if p.extension().is_some_and(|x| x == "sub") {
+                out.push(p);
+            }
+        }
+    }
+
+    /// Whether `upload` decodes back as `protocol` with `serial`, through the whole registry (both
+    /// polarities) and then the protocol's own decoder — as kat-core's `tx_decodes_back` checks it.
+    fn decodes_back(reg: &mut ProtocolRegistry, protocol: &str, serial: Option<u32>, upload: &[LevelDuration], freq: u32) -> bool {
+        let want = reg.get(protocol).map(|p| p.name().to_string());
+        for merge in [true, false] {
+            let stream = on_air(upload, merge);
+            let hits = reg.process_signal_stream(&stream, freq);
+            if hits.iter().any(|(n, d, _)| reg.get(n).map(|p| p.name().to_string()) == want && (serial.is_none() || d.serial == serial)) {
+                return true;
+            }
+            if reg.decode_with(protocol, &stream).iter().any(|d| serial.is_none() || d.serial == serial) {
+                return true;
+            }
+        }
+        false
     }
 }
