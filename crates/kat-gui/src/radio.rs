@@ -85,9 +85,9 @@ impl Tuning {
         if self.external { RadioChoice::External } else { RadioChoice::Internal }
     }
 
-    /// The hop plan, when hopping is on and there are at least two frequencies; None when it is off.
+    /// The hop plan, when hopping is on and there are at least two frequencies (the same twice is one); else None.
     pub fn hop_plan(&self) -> Option<HopPlan> {
-        (self.hop && self.hop_frequencies.len() >= 2).then(|| HopPlan::new(self.hop_frequencies.clone(), self.hop_dwell_ms))
+        self.hop.then(|| HopPlan::new(self.hop_frequencies.clone(), self.hop_dwell_ms)).filter(|p| p.frequencies.len() >= 2)
     }
 }
 
@@ -1036,7 +1036,7 @@ impl Source {
         if r.supports_hopping() {
             r.set_hopping(t.hop_plan());
         }
-        if !t.hop && r.rx_frequency() != t.frequency {
+        if t.hop_plan().is_none() && r.rx_frequency() != t.frequency {
             r.set_frequency(t.frequency)?;
         }
         Ok(notice)
@@ -1183,8 +1183,10 @@ mod tests {
         t.hop = true;
         let plan = t.hop_plan().expect("the default list hops");
         assert!(plan.frequencies.len() >= 2 && plan.dwell_ms == DEFAULT_DWELL_MS);
-        t.hop_frequencies = vec![433_920_000];
-        assert!(t.hop_plan().is_none(), "one frequency is no hop");
+        for one in [vec![433_920_000], vec![433_920_000; 2], vec![]] {
+            t.hop_frequencies = one;
+            assert!(t.hop_plan().is_none(), "one frequency is no hop");
+        }
         // The settings carry it from one run to the next.
         let back: Tuning = serde_json::from_str(&serde_json::to_string(&Tuning { hop: true, hop_dwell_ms: 250, hop_frequencies: vec![315_000_000, 433_920_000], ..Tuning::default() }).unwrap()).unwrap();
         assert_eq!((back.hop, back.hop_dwell_ms, back.hop_frequencies.len()), (true, 250, 2));
