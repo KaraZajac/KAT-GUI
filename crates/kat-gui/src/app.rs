@@ -776,6 +776,8 @@ impl App {
                 if let Some(u) = self.radios.of(&id) {
                     self.radios.all[u].is_done_with();
                 }
+                // By the name it has when it is opened: it is the same recording then.
+                let path = std::fs::canonicalize(&path).unwrap_or(path);
                 self.start(path, order, false, None);
             }
             Err(e) => self.complain(format!("{} was not saved. {e}", path.display())),

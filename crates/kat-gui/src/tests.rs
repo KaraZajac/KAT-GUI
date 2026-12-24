@@ -1372,6 +1372,11 @@ fn what_a_radio_hears_is_shown_and_can_be_looked_at() {
     assert!(!doc.is_live() && doc.rec.presses.len() == 3 && doc.rec.path.starts_with(dir.canonicalize().unwrap()));
     assert!(doc.notes.text == "On the desk" && doc.unsaved() && doc.view == view);
     assert!(h.query_by_label_contains("Saved to ").is_some());
+    // Opened again, it is the recording that is open already.
+    let (saved, open) = (dir.join("recordings").join(&doc.rec.name), h.state().docs.len());
+    h.state_mut().open(&[saved]);
+    settle(&mut h);
+    assert_eq!(h.state().docs.len(), open);
     // The same presses in the waterfall, and in the list beside it.
     click(&mut h, "Waterfall");
     click(&mut h, "Go to press 1: CAME");
