@@ -90,12 +90,15 @@ jobs:
       - name: Build
         run: cargo build --release --locked
 
-      # An update is put in place only if the new binary says that it is the version of the release.
+      # An update is put in place only if the new binary says that it is the version of the release. In a trial there is no
+      # tag, and the version is that of the source.
       - name: Check that the binary starts, and is the version of the tag
         run: |
+          version=${TAG#v}
+          [ -n "$version" ] || version=$(sed -n 's/^version = "\(.*\)".*/\1/p' crates/kat-gui/Cargo.toml | head -1)
           said=$(./target/release/kat-gui --version)
-          echo "$said"
-          [ -z "$TAG" ] || [ "$said" = "kat-gui ${TAG#v}" ]
+          echo "$said, and it should be $version"
+          [ "$said" = "kat-gui $version" ]
 
       - name: Package
         run: |
