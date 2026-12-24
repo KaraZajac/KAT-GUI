@@ -2,6 +2,7 @@
 
 use crate::codes::{Codes, From};
 use crate::create::{self, Making};
+use crate::recover;
 use crate::doc::{load, Doc, Loaded, Subject};
 use crate::library::{self, Library, Remote};
 use crate::notes::Mark;
@@ -160,11 +161,16 @@ pub struct App {
     called: Vec<(String, String)>,
     /// The last codes that were sent.
     pub codes: Codes,
+    /// The folder with the user's keys, where a recovered one is saved.
+    keys_dir: Option<PathBuf>,
+    /// A key search that is running; one at a time.
+    pub recovery: Option<recover::Recovery>,
 }
 
 impl App {
     pub fn new(ctx: &Context, start: Start) -> Self {
         let Start { files, dir, recordings, keys, radio: how } = start;
+        let keys_dir = keys.clone();
         // Before anything is read with them.
         if let Some(dir) = &keys {
             kat_core::keystore::files::load(dir);
@@ -196,6 +202,8 @@ impl App {
             making: None,
             called: Vec::new(),
             codes: Codes::new(dir.as_deref()),
+            keys_dir,
+            recovery: None,
             dir,
             recordings,
             radios: {
@@ -584,6 +592,108 @@ impl App {
         self.screen = Screen::Protocols;
     }
 
+    /// The presses of the remote that sent `protocol` with number `serial`, as the decoders read them, from the open
+    /// recordings; `first` (the press the user is looking at) at the front, the rest deduped. A frame with no number is
+    /// known only within its own recording.
+    fn remote_presses(&self, protocol: &str, serial: Option<u32>, first: Option<&kat_core::recording::Frame>) -> Vec<kat_core::protocols::DecodedSignal> {
+        let of = |f: &kat_core::recording::Frame| kat_core::protocols::DecodedSignal { protocol_display_name: Some(f.protocol.clone()), ..f.signal.clone() };
+        let mut out: Vec<kat_core::protocols::DecodedSignal> = first.map(of).into_iter().collect();
+        for (i, doc) in self.docs.iter().enumerate() {
+            // A frame that names no remote is known to be this one only within the recording the user is looking at.
+            if serial.is_none() && i != self.active {
+                continue;
+            }
+            for f in &doc.rec.frames {
+                if f.protocol == protocol && f.signal.serial == serial && !f.is_release() {
+                    let s = of(f);
+                    if !out.iter().any(|o| (o.data, o.extra) == (s.data, s.extra)) {
+                        out.push(s);
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// Search for the key of the remote that sent `protocol` with number `serial`; `shown` is the press on screen. One
+    /// search runs at a time.
+    pub(crate) fn recover_key(&mut self, protocol: &str, serial: Option<u32>, shown: Option<kat_core::recording::Frame>) {
+        if self.recovery.is_some() {
+            self.complain("A key search is already running. Wait for it, or stop it, before starting another.".into());
+            return;
+        }
+        let Some(kind) = shown.as_ref().map(|f| &f.signal).and_then(|s| recover::engine_for(protocol, s)) else {
+            self.complain(format!("KAT has no key search for {protocol}."));
+            return;
+        };
+        let presses = self.remote_presses(protocol, serial, shown.as_ref());
+        let about = self.library.place(protocol, serial.map(|s| format!("{s:X}")).as_deref(), self.docs.get(self.active).map_or("", |d| d.id()))
+            .and_then(|i| self.library.remotes.get(i))
+            .map_or_else(|| protocol.to_string(), |r| r.title().to_string());
+        match recover::start(kind, protocol, serial, &presses, about, self.keys_dir.clone()) {
+            Ok(r) => self.recovery = Some(r),
+            Err(e) => self.complain(format!("{}: {e}.", kind.what())),
+        }
+    }
+
+    /// Show how far a key search has got, and take its result when it is done.
+    fn poll_recovery(&mut self, ctx: &Context) {
+        let Some(done) = self.recovery.as_mut().and_then(|r| r.done()) else { return };
+        self.recovery = None;
+        self.told.push(Note { text: done.message, bad: !done.found });
+        // Read the open recordings again, so they decode with the key.
+        if done.redecode {
+            self.reload();
+        }
+        ctx.request_repaint();
+    }
+
+    /// Read every open recording again (not what a radio heard), keeping its place among the tabs.
+    fn reload(&mut self) {
+        let again: Vec<(PathBuf, usize, Option<IqSettings>)> = self
+            .docs
+            .iter()
+            .filter(|d| !d.is_live())
+            .map(|d| {
+                let set = if let Kind::Iq(i) = &d.rec.kind { Some(IqSettings { centre_hz: i.centre_hz, sample_rate: i.sample_rate }) } else { None };
+                (d.rec.path.clone(), d.order, set)
+            })
+            .collect();
+        for (path, order, set) in again {
+            self.start(path, order, false, set);
+        }
+    }
+
+    /// The top panel shown while a key search runs.
+    fn recovering(&mut self, ui: &mut Ui, p: &Palette) {
+        let Some(r) = &self.recovery else { return };
+        let progress = r.progress();
+        let mut stop = false;
+        Panel::top("recovering").frame(egui::Frame::new().fill(p.tint(p.mauve, 0.18)).inner_margin(Margin::symmetric(16, 8))).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                let left = progress
+                    .left
+                    .map(|d| {
+                        let s = d.as_secs();
+                        let t = if s >= 90 { format!("{} min", (s + 30) / 60) } else { format!("{} s", s.max(1)) };
+                        format!(", about {t} left")
+                    })
+                    .unwrap_or_default();
+                let about = if progress.about.is_empty() { String::new() } else { format!(" of {}", progress.about) };
+                ui.add(egui::Label::new(RichText::new(format!("Recovering the {}{about} on the {} — {}%{left}", progress.what, progress.engine, progress.percent)).color(p.text)).truncate());
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    stop = ui.button("Stop").on_hover_text("Stop the search").clicked();
+                });
+            });
+            ui.add(egui::ProgressBar::new(progress.percent as f32 / 100.0).fill(p.mauve).desired_height(6.0));
+        });
+        if stop {
+            r.cancel();
+        }
+        ui.ctx().request_repaint_after(Duration::from_millis(200));
+    }
+
     /// Ask how the press on screen is to be saved, or the signal nothing reads.
     fn keep_press(&mut self, ctx: &Context) {
         let Some(doc) = self.docs.get_mut(self.active) else { return };
@@ -932,6 +1042,7 @@ impl eframe::App for App {
         self.gather(ctx);
         self.save_library(false);
         self.hear_from_radios();
+        self.poll_recovery(ctx);
         if let Some(dir) = &self.dir {
             self.radios.keep(&dir.join("heard"), false);
         }
@@ -965,6 +1076,7 @@ impl eframe::App for App {
                 }
             });
         }
+        self.recovering(ui, p);
         let (screen, flavour) = (self.screen, self.flavour);
         if screen.is_live() {
             if !self.left.is_empty() && self.recordings.is_some() {
@@ -1055,6 +1167,14 @@ impl eframe::App for App {
         match from_edit {
             Some(edit::Go::Reverse) => self.screen = Screen::Reverse,
             Some(edit::Go::Save(text, name)) => self.save_text(name, "Saved to", &text),
+            Some(edit::Go::Recover) => {
+                if let Some((protocol, serial, frame)) = self.docs.get(self.active).and_then(|d| {
+                    let f = d.rec.press_frame(d.press()?)?;
+                    Some((f.protocol.clone(), f.signal.serial, f.clone()))
+                }) {
+                    self.recover_key(&protocol, serial, Some(frame));
+                }
+            }
             None => {}
         }
         match from_remotes {

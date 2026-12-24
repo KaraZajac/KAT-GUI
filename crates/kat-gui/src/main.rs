@@ -23,6 +23,7 @@ mod protocols;
 mod radio;
 mod radios;
 mod receiver;
+mod recover;
 mod remotes;
 mod reverse;
 mod session;

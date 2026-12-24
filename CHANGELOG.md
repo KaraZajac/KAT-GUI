@@ -28,6 +28,9 @@ All notable changes to KAT-GUI are documented here.
   The next code goes on from the newest press recorded, or from the last code sent, which is remembered when KAT-GUI is
   closed. Keys that were saved without their signal can be sent too.
 - **New remote**: a remote for a gate, a garage door or a barrier is made, saved as a Flipper key file, and sent.
+- **Recover key**: the key of a remote KAT does not have — HiTag2 (Fiat V1, Renault V1, Fiat V2), KeeLoq magic serial,
+  Jaguar Land Rover or FAAC SLH — is found from several presses, on the graphics card or else every core, saved in the
+  key folder, and the recording then decodes and sends. The search shows its progress and can be stopped.
 - A Flipper Zero can use the external CC1101 on its header.
 - **Remotes**: every remote that was heard, with its presses by button and counter and its frames lined up. Remotes can
   be named, noted and kept, and whole folders of recordings imported. With the car a remote is of, the weaknesses that

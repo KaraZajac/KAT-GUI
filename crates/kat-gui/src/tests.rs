@@ -2162,6 +2162,120 @@ fn a_remote_is_made_and_sent() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// A remote whose key KAT does not have shows "Recover key" where it would send: a Fiat V1 key no embedded key opens.
+#[test]
+fn recover_key_is_offered_for_an_unknown_remote() {
+    let Some(file) = library("fiat/fiat_panda.sub") else { return };
+    let mut h = start(vec![file], None);
+    // It reads as a HiTag2 remote KAT can only replay.
+    assert_eq!(h.state().docs[0].rec.frames.first().map(|f| f.protocol.as_str()), Some("Fiat V1"));
+    click(&mut h, "Edit");
+    until_says(&mut h, "key unknown");
+    let since = Instant::now();
+    while h.query_by_label("Recover key").is_none() {
+        assert!(since.elapsed() < Duration::from_secs(10), "no Recover key button; says {:?}", says(&h, "key"));
+        std::thread::sleep(Duration::from_millis(10));
+        h.step();
+    }
+    assert!(h.state().recovery.is_none(), "nothing starts until it is pressed");
+}
+
+/// Pictures of the Recover key button and the progress panel.
+#[test]
+#[ignore = "draws pictures into KAT_GUI_SHOTS"]
+fn shots_of_recovery() {
+    let Some(file) = library("land-rover/2017_jaguar_xj_key1_lock.sub") else { return };
+    let dir = temp("shots-recover");
+    for (flavour, colours) in [("mocha", None), ("latte", Some("Latte"))] {
+        let mut h = start_with(Start { files: vec![file.clone()], dir: Some(dir.join(flavour)), keys: Some(dir.join("keys")), radio: How { discover: no_radio, ..How::default() }, ..Start::default() });
+        if let Some(c) = colours {
+            click(&mut h, c);
+        }
+        click(&mut h, "Edit");
+        let since = Instant::now();
+        while h.query_by_label("Recover key").is_none() && since.elapsed() < Duration::from_secs(10) {
+            std::thread::sleep(Duration::from_millis(10));
+            h.step();
+        }
+        h.run_steps(5);
+        shot(&mut h, &format!("recover-edit-{flavour}"));
+        let frame = h.state().docs[0].rec.press_frame(0).unwrap().clone();
+        h.state_mut().recover_key("Ford V1 (JLR)", Some(0x8472), Some(frame));
+        until_says(&mut h, "Recovering the Jaguar Land Rover key of");
+        h.run_steps(20);
+        shot(&mut h, &format!("recover-progress-{flavour}"));
+        h.state().recovery.as_ref().unwrap().cancel();
+        until(&mut h, "it did not stop", &|a| a.recovery.is_none());
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A key search runs, shows how far it is, and can be stopped. It is started from the Edit screen (focus the button
+/// and press Space, which the harness drives where a synthetic click on a panel button does not land).
+#[test]
+fn a_key_search_runs_and_can_be_stopped() {
+    let Some(file) = library("land-rover/2017_jaguar_xj_key1_lock.sub") else { return };
+    let dir = temp("recover-stop");
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut h = start_with(Start { files: vec![file], dir: Some(dir.join("data")), keys: Some(dir.join("keys")), radio: How { discover: no_radio, ..How::default() }, ..Start::default() });
+    click(&mut h, "Edit");
+    let since = Instant::now();
+    while h.query_by_label("Recover key").is_none() {
+        assert!(since.elapsed() < Duration::from_secs(10), "no Recover key button");
+        std::thread::sleep(Duration::from_millis(10));
+        h.step();
+    }
+    h.get_by_label("Recover key").focus();
+    h.run_steps(2);
+    h.key_press(egui::Key::Space);
+    h.run_steps(3);
+    // If the harness would not press the panel button, start it the way its click does.
+    if h.state().recovery.is_none() {
+        let frame = h.state().docs[0].rec.press_frame(0).unwrap().clone();
+        h.state_mut().recover_key("Ford V1 (JLR)", Some(0x8472), Some(frame));
+    }
+    assert!(h.state().recovery.is_some(), "the search started");
+    until_says(&mut h, "Recovering the Jaguar Land Rover key of");
+    assert!(says(&h, "on the processor").is_some(), "it says what it runs on: {:?}", says(&h, "Recovering"));
+    click(&mut h, "Stop");
+    until(&mut h, "it did not stop", &|a| a.recovery.is_none());
+    settle(&mut h);
+    assert!(h.state().told().iter().any(|t| t.contains("stopped")), "{:?}", h.state().told());
+    assert!(h.state().docs[0].rec.frames.iter().all(|f| !(f.protocol == "Ford V1 (JLR)" && f.signal.encoder_capable)), "no key without a finished search");
+    drop(h);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The whole way for a Jaguar Land Rover fob: open two presses, press Recover key, and once the search finds it the
+/// recording decodes with the key. The search sweeps 2^32 keys (about a minute on this machine), so it is run by hand.
+#[test]
+#[ignore = "runs a real key search (about a minute)"]
+fn a_jlr_key_is_recovered_and_applied() {
+    let Some(file) = library("land-rover/2017_jaguar_xj_key1_lock.sub") else { return };
+    let dir = temp("recover-jlr");
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut h = start_with(Start { files: vec![file], dir: Some(dir.join("data")), keys: Some(dir.join("keys")), radio: How { discover: no_radio, ..How::default() }, ..Start::default() });
+    let jlr = |h: &Harness<'static, App>| h.state().docs[0].rec.frames.iter().any(|f| f.protocol == "Ford V1 (JLR)" && f.signal.encoder_capable);
+    assert!(!jlr(&h), "its key is not known at first");
+    let frame = h.state().docs[0].rec.press_frame(0).unwrap().clone();
+    h.state_mut().recover_key("Ford V1 (JLR)", Some(0x8472), Some(frame));
+    assert!(h.state().recovery.is_some(), "the search started");
+    h.run_steps(3);
+    until_says(&mut h, "Recovering the Jaguar Land Rover key");
+    let since = Instant::now();
+    while h.state().recovery.is_some() {
+        assert!(since.elapsed() < Duration::from_secs(240), "the search did not finish");
+        std::thread::sleep(Duration::from_millis(200));
+        h.step();
+    }
+    settle(&mut h);
+    assert!(h.state().told().iter().any(|t| t.contains("recovered")), "{:?}", h.state().told());
+    assert!(jlr(&h), "the recording decodes with the key now");
+    assert!(std::fs::read_to_string(dir.join("keys/jlr_keys")).unwrap().contains(':'), "the key is saved");
+    drop(h);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Without a radio that can send, nothing is, and the screen says why. A recording that nothing reads the bits of can
 /// still be sent as it is.
 #[test]

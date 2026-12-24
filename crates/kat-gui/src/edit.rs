@@ -41,6 +41,8 @@ const PAUSE: u32 = 5_000;
 #[derive(Debug, Clone, PartialEq)]
 pub enum Go {
     Reverse,
+    /// Find the key of the remote whose press is on screen.
+    Recover,
     /// The signal, as the text of a `.sub` file, and what to call it.
     Save(String, &'static str),
 }
@@ -367,7 +369,11 @@ fn saved_key(ui: &mut Ui, doc: &mut Doc, radio: &mut Radio, codes: &mut Codes, p
         let what = rec.press_frame(0).map_or_else(|| "A saved key".to_string(), |f| f.button_label());
         let at = Place { rec: &rec, id: doc.id(), press: Some(0) };
         ScrollArea::vertical().id_salt("send").auto_shrink([false, false]).show(ui, |ui| {
-            go = send(ui, a, radio, codes, &at, &what, p, may_save).map(|text| Go::Save(text, "signal.sub"));
+            let mut recover = false;
+            go = send(ui, a, radio, codes, &at, &what, &mut recover, p, may_save).map(|text| Go::Save(text, "signal.sub"));
+            if recover {
+                go = Some(Go::Recover);
+            }
         });
     });
     CentralPanel::default().frame(egui::Frame::new().fill(p.base)).show(ui, |ui| capture::saved_key(ui, doc, p));
@@ -405,8 +411,12 @@ pub fn show(ui: &mut Ui, doc: &mut Doc, radio: &mut Radio, codes: &mut Codes, p:
             let what = bench.as_ref().map_or_else(|| "A signal".to_string(), |b| b.name(*i).to_string());
             let at = Place { rec: &doc.rec, id: doc.id(), press: part.press };
             ScrollArea::vertical().id_salt("send").auto_shrink([false, false]).show(ui, |ui| {
-                if let Some(text) = send(ui, a, radio, codes, &at, &what, p, may_save) {
+                let mut recover = false;
+                if let Some(text) = send(ui, a, radio, codes, &at, &what, &mut recover, p, may_save) {
                     go = Some(Go::Save(text, if a.plain || !a.draft.is_changed() { "signal.sub" } else { "changed.sub" }));
+                }
+                if recover {
+                    go = Some(Go::Recover);
                 }
             });
         }
@@ -884,7 +894,7 @@ fn signal(ui: &mut Ui, a: &mut Attempt, p: &Palette) {
 
 /// How it is sent, and the button. The text of a `.sub` file, when that was asked for.
 #[allow(clippy::too_many_arguments)]
-fn send(ui: &mut Ui, a: &mut Attempt, radio: &mut Radio, codes: &mut Codes, at: &Place, what: &str, p: &Palette, may_save: bool) -> Option<String> {
+fn send(ui: &mut Ui, a: &mut Attempt, radio: &mut Radio, codes: &mut Codes, at: &Place, what: &str, recover: &mut bool, p: &Palette, may_save: bool) -> Option<String> {
     let mut save = None;
     ui.label(RichText::new("Send").font(bold(28.0)));
     ui.spacing_mut().item_spacing.y = 9.0;
@@ -959,7 +969,7 @@ fn send(ui: &mut Ui, a: &mut Attempt, radio: &mut Radio, codes: &mut Codes, at: 
             ui.checkbox(amp, "Amplifier").on_hover_text("About 11 dB more");
         });
     }
-    encoder(ui, a, radio, codes, at, sending.is_none(), p);
+    encoder(ui, a, radio, codes, at, sending.is_none(), recover, p);
     ui.add_space(2.0);
     let message = a.message(what).filter(|_| !a.is_silent());
     if let Some(m) = &message {
@@ -1033,7 +1043,8 @@ fn send(ui: &mut Ui, a: &mut Attempt, radio: &mut Radio, codes: &mut Codes, at: 
 /// panel's frequency, keying and strength. Shown for a decoded press only; a remote whose codes KAT
 /// cannot build says why, and its press still goes out as recorded (the Send button below is Replay).
 /// `idle`: nothing is on the air just now.
-fn encoder(ui: &mut Ui, a: &mut Attempt, radio: &mut Radio, codes: &mut Codes, at: &Place, idle: bool, p: &Palette) {
+#[allow(clippy::too_many_arguments)]
+fn encoder(ui: &mut Ui, a: &mut Attempt, radio: &mut Radio, codes: &mut Codes, at: &Place, idle: bool, recover: &mut bool, p: &Palette) {
     let (Some(enc), Some(press)) = (&mut a.encoder, at.press) else { return };
     ui.add_space(4.0);
     ui.label(RichText::new("This remote").font(bold(16.0)));
@@ -1056,6 +1067,13 @@ fn encoder(ui: &mut Ui, a: &mut Attempt, radio: &mut Radio, codes: &mut Codes, a
         // why, and leave Replay (the Send button below sends the press as recorded) as the way out.
         (_, Some(why)) => {
             quiet(ui, &why);
+            // A remote whose key a search can find: offer it (the search gathers its presses).
+            if crate::recover::engine_for(protocol, shown).is_some() {
+                ui.add_space(4.0);
+                if ui.button("Recover key").on_hover_text("Find this remote's key from several presses of it, as KAT does; then it decodes and sends").clicked() {
+                    *recover = true;
+                }
+            }
             return;
         }
         (None, None) if enc.is_release => {

@@ -11,7 +11,8 @@ cargo run --release --config 'patch."https://github.com/KaraZajac/kat-core".kat-
                     --config 'patch."https://github.com/KaraZajac/kat-core".kat-radio.path="../kat-core/radio"'
 ```
 
-kat-radio's feature `transmit` is on: `radio.rs` sends what the Edit screen hands it when its button is pressed, and
+kat-core's feature `gpu` is on, so key recovery runs on the graphics card (Vulkan / Metal / DX12), as desktop KAT does;
+it falls back to the CPU. kat-radio's feature `transmit` is on: `radio.rs` sends what the Edit screen hands it when its button is pressed, and
 nothing else does.
 
 In `crates/kat-gui/src`:
@@ -26,6 +27,7 @@ In `crates/kat-gui/src`:
 | `frame.rs` | Edit: a frame that is being changed, and the hex and bits it is changed in |
 | `tx.rs`, `codes.rs` | Edit: the protocol encoders (kat-core's `transmission` and `transmission_native`, with the glue KAT keeps in `app/tx.rs` and Mobile in `native/src/mobile_tx.rs`), and which code of a remote the next one goes on from: the newest that was recorded, or the last that was sent, kept in `codes.json` |
 | `create.rs` | Remotes: the window that makes a new gate remote (kat-core's `add_manually`) |
+| `recover.rs` | Edit: "Recover key" — which search fits a remote (`engine_for`), its presses into the engine's input, and the running search, following KAT's `app/*_bf.rs` and Mobile's `native/src/mobile_recover.rs`. kat-core's HiTag2 Hell, KeeLoq, JLR and FAAC engines; the key is saved in `~/.config/KAT` and added to the keys in use, and `app.rs` reads the recording again |
 | `library.rs` | Remotes: every remote that was heard, those that are kept, their cars, and importing recordings |
 | `keep.rs` | The window that saves one press to a file of its own |
 | `lanes.rs`, `wave.rs`, `time.rs`, `theme.rs` | What all screens share: lanes, the carrier's line, the stretch of time on screen, colours and fonts |
@@ -58,6 +60,10 @@ KAT_GUI_SHOTS=/tmp/shots KAT_OPEN=/path/to/recording.sub cargo test screens_of -
 KAT_GUI_SHOTS=/tmp/shots cargo test shots_of_codes -- --ignored
 # Every button of every remote in the library: whether its next code is that button's, and comes after the newest press
 cargo test imports_encode_round_trip -- --ignored --nocapture
+# The Recover key button and the progress panel
+KAT_GUI_SHOTS=/tmp/shots cargo test shots_of_recovery -- --ignored
+# The whole way: recover a Jaguar Land Rover fob's key and decode its recording with it (a real ~1-minute search)
+cargo test a_jlr_key_is_recovered_and_applied -- --ignored --nocapture
 # Import a folder of recordings into Remotes, and what it finds
 KAT_OPEN=/path/to/folder cargo test --release a_whole_library -- --ignored --nocapture
 # How long one drawing of each screen takes with a recording
