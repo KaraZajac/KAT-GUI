@@ -2290,11 +2290,14 @@ mod github {
     use std::sync::atomic::{AtomicU32, Ordering};
     use std::time::Duration;
 
-    pub const NOTES: &str = "## v99.1.0 — Signals from the future\\n\\nWhat it is about, in\\ntwo lines.\\n\\n### Added\\n\\n- **Time travel**: a press is shown before the button is\\n  pressed, see [the page](https://example.org/x).\\n- A second point, with `code` in it.\\n\\n### Fixed\\n\\n- Nothing. There was nothing to fix.";
+    const NOTES: &str = "## v99.1.0 — Signals from the future\n\nWhat it is about, in\ntwo lines.\n\n### Added\n\n- **Time travel**: a press is shown before the button is\n  pressed, see [the page](https://example.org/x).\n- A second point, with `code` in it.\n\n### Fixed\n\n- Nothing. There was nothing to fix.";
 
     fn release(version: &str, platform: &str) -> Release {
         let file = "kat-gui-v99.1.0-x86_64-linux.tar.gz";
-        parse_release(&format!(r#"{{"tag_name":"v{version}","assets":[{{"name":"{file}"}},{{"name":"{file}.sha256"}}],"body":"{NOTES}"}}"#), Some(platform)).unwrap()
+        // Those of a release that is being prepared, to see how they look (docs/development.md).
+        let notes = std::env::var_os("KAT_GUI_NOTES").map_or(NOTES.to_string(), |f| std::fs::read_to_string(f).unwrap());
+        let json = serde_json::json!({ "tag_name": format!("v{version}"), "assets": [{ "name": file }, { "name": format!("{file}.sha256") }], "body": notes });
+        parse_release(&json.to_string(), Some(platform)).unwrap()
     }
 
     fn there() -> Result<PathBuf> {

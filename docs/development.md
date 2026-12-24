@@ -61,8 +61,9 @@ KAT_GUI_SHOTS=/tmp/shots KAT_OPEN=/path/to/recording.sub cargo test screens_of -
 KAT_GUI_SHOTS=/tmp/shots cargo test shots_of_codes -- --ignored
 # Every button of every remote in the library: whether its next code is that button's, and comes after the newest press
 cargo test imports_encode_round_trip -- --ignored --nocapture
-# A new version: the line, the window and Settings; and downloading the newest one from GitHub into a folder of its own
-KAT_GUI_SHOTS=/tmp/shots cargo test shots_of_a_new_version -- --ignored
+# A new version: the line, the window (with the notes in a file, to see how those of the next release look) and Settings;
+# and downloading the newest one from GitHub into a folder of its own
+KAT_GUI_SHOTS=/tmp/shots KAT_GUI_NOTES=/path/to/notes.md cargo test shots_of_a_new_version -- --ignored
 cargo test from_github -- --ignored
 # Whether an update can take an archive of the release workflow, such as one of a trial (its .sha256 beside it)
 KAT_GUI_ARCHIVE=/path/to/kat-gui-trial-x86_64-linux.tar.gz cargo test an_archive_of_the_workflow -- --ignored --nocapture
