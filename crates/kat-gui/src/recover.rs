@@ -76,6 +76,8 @@ fn engine_label(engine: u8) -> &'static str {
         key_search::ENGINE_GPU => "graphics card",
         key_search::ENGINE_CPU_GPU_STALLED => "processor (the graphics card stalled)",
         key_search::ENGINE_CPU_GPU_FAILED => "processor (the graphics card could not be used)",
+        key_search::ENGINE_CPU_TIMED => "processor (timing it, then the graphics card)",
+        key_search::ENGINE_CPU_FASTER => "processor (faster here than the graphics card)",
         _ => "processor",
     }
 }

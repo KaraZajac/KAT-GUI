@@ -2216,6 +2216,37 @@ fn shots_of_recovery() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Pictures of the line along the top while a HiTag2 search times the processor and the graphics card, and when it has
+/// gone on with the faster one. A release build with the graphics card that is built into an Intel processor shows the
+/// processor taking over; on Linux: `VK_DRIVER_FILES=/usr/share/vulkan/icd.d/intel_icd.x86_64.json`.
+#[test]
+#[ignore = "draws pictures into KAT_GUI_SHOTS"]
+fn shots_of_a_timed_search() {
+    let Some(file) = library("opel/2008_opel_vectra.sub") else { return };
+    let dir = temp("shots-timed");
+    let mut h = start_with(Start { files: vec![file], dir: Some(dir.join("data")), keys: Some(dir.join("keys")), radio: How { discover: no_radio, ..How::default() }, ..Start::default() });
+    let frame = h.state().docs[0].rec.press_frame(0).unwrap().clone();
+    h.state_mut().recover_key(&frame.protocol.clone(), frame.signal.serial, Some(frame));
+    for (line, name) in [("(timing it, then the graphics card)", "timing"), ("on the graphics card —", "card")] {
+        until_says(&mut h, line);
+        h.run_steps(10);
+        shot(&mut h, &format!("recover-{name}"));
+    }
+    // A slower graphics card hands over some seconds later, a faster one keeps the search.
+    let since = Instant::now();
+    while says(&h, "(faster here than the graphics card)").is_none() && since.elapsed() < Duration::from_secs(12) {
+        std::thread::sleep(Duration::from_millis(20));
+        h.step();
+    }
+    h.run_steps(100);
+    shot(&mut h, "recover-chosen");
+    eprintln!("{:?}", says(&h, "Recovering"));
+    h.state().recovery.as_ref().expect("the search still runs").cancel();
+    until(&mut h, "it did not stop", &|a| a.recovery.is_none());
+    drop(h);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A key search runs, shows how far it is, and can be stopped. It is started from the Edit screen (focus the button
 /// and press Space, which the harness drives where a synthetic click on a panel button does not land).
 #[test]

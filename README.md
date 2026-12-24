@@ -113,7 +113,7 @@ opened when you stop. What was heard can also be saved as a Flipper `.sub`.
 - A key that was saved without its signal (a Flipper key file, or such a `.fob`) can be sent in the same way.
 - **Recover key**: a remote whose key KAT does not have — a Fiat V1, Renault V1 or Fiat V2 (HiTag2), a KeeLoq remote with
   no manufacturer key, a Jaguar Land Rover fob or a FAAC SLH gate remote — shows *Recover key* in place of its codes. From
-  several presses of it, KAT finds the key on the graphics card where there is one, else on every core, saves it in your
+  several presses of it, KAT finds the key on the graphics card or on every core, whichever is faster, saves it in your
   key folder, and the remote's recordings then decode and send. The search runs along the top with how far it is, and can
   be stopped. The key itself is never shown.
 

@@ -2,6 +2,14 @@
 
 All notable changes to KAT-GUI are documented here.
 
+## [Unreleased]
+
+### Changed
+
+- **Recover key uses the faster of graphics card and processor** (HiTag2 and KeeLoq). KAT-GUI took the graphics card whenever
+  there was one, but one that is built into the processor can be the slower of the two. A search now times both for a few
+  seconds, trying keys all the while, and goes on with the faster one; the line at the top says which.
+
 ## [2.0.0] - 2026-12-24
 
 The first release of KAT-GUI. It has the number of [KAT](https://github.com/KaraZajac/KAT),
