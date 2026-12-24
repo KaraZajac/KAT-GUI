@@ -8,8 +8,11 @@ use crate::theme::Flavour;
 use crate::time::View;
 use eframe::egui::{self, Color32, ColorImage, TextureHandle, TextureOptions};
 use crate::widths::Widths;
+use kat_core::capture::Capture;
+use kat_core::export::{flipper, fob, has_extension};
 use kat_core::lines::Line;
 use kat_core::parts::{self, Measured, Part};
+use kat_core::protocols::ProtocolRegistry;
 use kat_core::recording::{check, open_as, unreadable, IqSettings, Kind, Recording};
 use kat_core::spectrum::{spectrogram, Spectrogram};
 use sha2::{Digest, Sha256};
@@ -40,6 +43,8 @@ pub struct Loaded {
     /// What it holds, if that has been worked out, and the remotes in it.
     pub parts: Option<Vec<Part>>,
     pub remotes: Option<Vec<Remote>>,
+    /// A saved key, with everything its file says of how it is sent.
+    pub saved: Option<Capture>,
 }
 
 /// Read and decode a recording (slow: call it off the interface's thread). `set`: read an IQ file with
@@ -60,7 +65,19 @@ pub fn load(path: &Path, notes_dir: Option<&Path>, set: Option<IqSettings>) -> R
     let rec = open_as(path, notes.iq)?;
     let parts = parts::parts(&rec);
     let remotes = Some(remotes_in(&rec, &id, &parts));
-    Ok(Loaded { rec, id, notes, changed: set.is_some(), parts: Some(parts), remotes })
+    let saved = if rec.kind == Kind::Key { saved_key(path) } else { None };
+    Ok(Loaded { rec, id, notes, changed: set.is_some(), parts: Some(parts), remotes, saved })
+}
+
+/// The key in a file, as KAT takes it: with the preset it is sent by, how often, and the pulses that a few carry.
+fn saved_key(path: &Path) -> Option<Capture> {
+    if has_extension(path, "fob") {
+        return fob::import_fob(path, 0).ok();
+    }
+    match flipper::read_sub(path).ok()? {
+        flipper::SubContent::Key(key) => flipper::capture_from_key(&key, &ProtocolRegistry::new(), 0).ok(),
+        flipper::SubContent::Raw(_) => None,
+    }
 }
 
 /// The spectrum of an IQ recording, once it has been worked out.
@@ -134,6 +151,8 @@ pub struct Lanes {
 
 pub struct Doc {
     pub rec: Arc<Recording>,
+    /// See [`Loaded::saved`].
+    pub saved: Option<Arc<Capture>>,
     /// Its place among the open recordings.
     pub order: usize,
     id: String,
@@ -198,6 +217,7 @@ impl Doc {
         };
         let mut doc = Self {
             order,
+            saved: loaded.saved.map(Arc::new),
             parts,
             remotes: loaded.remotes.map(|r| Work::Done(Arc::new(r))),
             studies: HashMap::new(),

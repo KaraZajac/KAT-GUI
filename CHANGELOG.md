@@ -24,6 +24,11 @@ All notable changes to KAT-GUI are documented here.
   as CSV.
 - **Edit**: a press changed in hex or bit by bit, with its checksum worked out again, and sent with a HackRF or a Flipper
   Zero, or saved as a `.sub`. What is to be sent is drawn, and read by KAT's decoders, first.
+- The codes of a remote, on Edit: its next rolling code, a car's Lock, Unlock, Trunk and Panic, or a gate remote's own buttons.
+  The next code goes on from the newest press recorded, or from the last code sent, which is remembered when KAT-GUI is
+  closed. Keys that were saved without their signal can be sent too.
+- **New remote**: a remote for a gate, a garage door or a barrier is made, saved as a Flipper key file, and sent.
+- A Flipper Zero can use the external CC1101 on its header.
 - **Remotes**: every remote that was heard, with its presses by button and counter and its frames lined up. Remotes can
   be named, noted and kept, and whole folders of recordings imported. With the car a remote is of, the weaknesses that
   were published of it.

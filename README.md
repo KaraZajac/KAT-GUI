@@ -94,10 +94,14 @@ opened when you stop. What was heard can also be saved as a Flipper `.sub`.
 - KAT's decoders read what is to be sent, and say what a receiver would make of it.
 - Send it with a HackRF One or a Flipper Zero, on-off keyed or as 2-FSK, as often as you like, or save it as a
   `.sub`. A signal whose bits are not known can be sent as it was recorded.
-- **This remote**: for a captured remote whose codes KAT can build, *Send next code* sends its own next rolling
-  code — the counter rolls with each press, as a real fob does — and the buttons send a car's Lock, Unlock, Trunk
-  or Panic, or a gate or Fiat-style remote's own. The same encoders as KAT and KAT Mobile. A remote KAT can only
-  replay (its key unknown), or a decode-only protocol, says so, and its press still goes out as recorded.
+- **This remote**: for a remote whose codes KAT can build, *Send next code* sends the one that comes after its newest: after
+  the last press that was recorded of it, whichever press is on screen, or after the last code sent from here. KAT-GUI
+  remembers that one, also when it is closed: a receiver takes a rolling code only once. The panel says which it goes
+  on from, and lets you choose another.
+- The buttons send a car's Lock, Unlock, Trunk or Panic, or a gate or Fiat-style remote's own. The encoders are those of KAT and
+  KAT Mobile; what they make is read again before it is sent. A remote KAT can only replay (its key unknown), or a
+  decode-only protocol, says so, and its press still goes out as recorded.
+- A key that was saved without its signal (a Flipper key file, or such a `.fob`) can be sent in the same way.
 
 Send only to what is yours, or what you may test, and mind what may be sent where you live. Nothing is sent unless
 you press a send button on this screen.
@@ -112,6 +116,9 @@ you press a send button on this screen.
   closed. Live and Capture call it by its name from then on, and it grows with every recording of it that you open.
 - Say which car it is of, and the weaknesses that were published of that car (CVE) are listed.
 - *Import recordings* reads files or a whole folder and keeps every remote in them.
+- *New remote* makes one that never existed, for a gate, a garage door or a barrier of yours: about 90 types, the ones in the
+  Flipper firmwares' "Add Manually". It gets a number of its own, is saved as a Flipper key file, and is taught to the
+  receiver like any other remote.
 
 ![The Remotes screen: a car key's presses by button and counter, and its frames lined up](docs/images/remotes-mocha.png)
 
@@ -128,7 +135,8 @@ you press a send button on this screen.
 of yours it reads the remotes that need it. It shows how many keys are in each file, what they are called and which
 lines cannot be read, never the keys themselves, and it can add one.
 
-A recording is never changed. Your notes and the remotes you keep are in KAT-GUI's own folder on your computer:
+A recording is never changed. Your notes, the remotes you keep and the last code sent of each are in KAT-GUI's own folder on
+your computer:
 `~/.local/share/kat-gui` on Linux, `%APPDATA%\kat-gui` on Windows, `~/Library/Application Support/kat-gui` on macOS.
 Notes are filed under the recording's checksum, so they are found again when the file is moved or renamed.
 
@@ -141,7 +149,7 @@ Colours are Catppuccin Mocha or Latte; the half-filled disc in the bar changes t
 | HackRF One | Spectrum, presses and IQ recordings, 2 MHz of the band at a time | Yes |
 | RTL-SDR | The same | No |
 | A radio that [SoapySDR](https://github.com/pothosware/SoapySDR) drives, such as an Airspy or a LimeSDR | The same, with SoapySDR and the radio's module installed | No |
-| Flipper Zero on USB | Bursts and presses on the Live screen; it gives no raw samples, so there is no spectrum | Yes |
+| Flipper Zero on USB | Bursts and presses on the Live screen; it gives no raw samples, so there is no spectrum | Yes, also with an external CC1101 |
 
 A radio cannot hear while it sends: listening stops for that moment and goes on by itself.
 
@@ -197,7 +205,8 @@ install -Dm644 crates/kat-gui/assets/kat-gui.desktop ~/.local/share/applications
 
 ## Planned
 
-Hopping between frequencies, and the rest of what [KAT Mobile](https://github.com/KaraZajac/KAT-Mobile) does.
+What KAT does and KAT-GUI does not yet: hopping between frequencies, searching for a remote's key, and telling you about a
+new version. And more of what [KAT Mobile](https://github.com/KaraZajac/KAT-Mobile) does with IQ recordings.
 
 ## Security and legal disclaimer
 

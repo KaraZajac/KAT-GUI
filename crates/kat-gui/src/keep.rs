@@ -29,6 +29,8 @@ pub struct Keeping {
     button: String,
     car: Car,
     notes: String,
+    /// What else there is to know of it.
+    pub hint: Option<String>,
 }
 
 /// What came of it.
@@ -54,7 +56,7 @@ impl Keeping {
         }
         let notes = known.map_or(String::new(), |r| r.note.trim().to_string());
         let title = button.clone().map_or("this signal".to_string(), |b| format!("this press of {b}"));
-        Self { remote, title, plain, format: 0, name: None, button: button.unwrap_or_default(), car, notes, capture }
+        Self { remote, title, plain, format: 0, name: None, button: button.unwrap_or_default(), car, notes, capture, hint: None }
     }
 
     /// The car and the button where they are known, as KAT names its files.
@@ -76,6 +78,9 @@ impl Keeping {
             }
             let (format, _, what) = FORMATS[self.format];
             ui.add(egui::Label::new(RichText::new(what).color(p.subtext)).wrap());
+            if let Some(hint) = &self.hint {
+                ui.add(egui::Label::new(hint).wrap());
+            }
             let problem = save::problem(&self.capture, format);
             if let Some(why) = &problem {
                 warning(ui, p, why);
@@ -128,13 +133,13 @@ impl Keeping {
 }
 
 /// Letters every system takes in a file's name.
-fn plain(name: &str) -> String {
+pub fn plain(name: &str) -> String {
     let name: String = name.trim().chars().map(|c| if c.is_control() || r#"<>:"/\|?*"#.contains(c) { '-' } else { c }).collect();
     if name.is_empty() { "press".into() } else { name }
 }
 
 /// A line to type in, its name in front. Whether it was changed.
-fn line(ui: &mut Ui, p: &Palette, name: &str, id: &str, text: &mut String) -> bool {
+pub fn line(ui: &mut Ui, p: &Palette, name: &str, id: &str, text: &mut String) -> bool {
     ui.horizontal(|ui| {
         let left = egui::Layout::left_to_right(egui::Align::Center);
         let label = ui.allocate_ui_with_layout(egui::vec2(70.0, 30.0), left, |ui| {

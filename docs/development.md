@@ -24,7 +24,8 @@ In `crates/kat-gui/src`:
 | `receiver.rs`, `fall.rs` | What the two live screens share: the panel on the right, and the moving picture of the spectrum |
 | `widths.rs`, `bench.rs` | Analysis: how many pulses there are of each length. Reverse and Edit: a signal, the rules it is read by, its fields and its checksums |
 | `frame.rs` | Edit: a frame that is being changed, and the hex and bits it is changed in |
-| `tx.rs` | Edit: the protocol encoders — a captured remote's next rolling code, its car commands or own buttons, the counter advanced as it rolls. kat-core's `transmission`/`transmission_native` with the glue KAT keeps in `app/tx.rs` and Mobile in `native/src/mobile_tx.rs` |
+| `tx.rs`, `codes.rs` | Edit: the protocol encoders (kat-core's `transmission` and `transmission_native`, with the glue KAT keeps in `app/tx.rs` and Mobile in `native/src/mobile_tx.rs`), and which code of a remote the next one goes on from: the newest that was recorded, or the last that was sent, kept in `codes.json` |
+| `create.rs` | Remotes: the window that makes a new gate remote (kat-core's `add_manually`) |
 | `library.rs` | Remotes: every remote that was heard, those that are kept, their cars, and importing recordings |
 | `keep.rs` | The window that saves one press to a file of its own |
 | `lanes.rs`, `wave.rs`, `time.rs`, `theme.rs` | What all screens share: lanes, the carrier's line, the stretch of time on screen, colours and fonts |
@@ -53,6 +54,10 @@ loads a key file (`Start::keys` stays empty). A few tools are kept among the tes
 KAT_GUI_SHOTS=/tmp/shots KAT_GUI_IQ=/path/to/recording.C16 cargo test shots -- --ignored
 # Draw every screen with one recording
 KAT_GUI_SHOTS=/tmp/shots KAT_OPEN=/path/to/recording.sub cargo test screens_of -- --ignored
+# The panel that sends a remote's codes, and the window that makes a remote
+KAT_GUI_SHOTS=/tmp/shots cargo test shots_of_codes -- --ignored
+# Every button of every remote in the library: whether its next code is that button's, and comes after the newest press
+cargo test imports_encode_round_trip -- --ignored --nocapture
 # Import a folder of recordings into Remotes, and what it finds
 KAT_OPEN=/path/to/folder cargo test --release a_whole_library -- --ignored --nocapture
 # How long one drawing of each screen takes with a recording

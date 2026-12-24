@@ -3,6 +3,7 @@
 //!
 //! It sends only what the Edit screen hands it when its button is pressed ([`Radio::send_message`]).
 
+use crate::codes::Code;
 use crate::playback::Playback;
 use eframe::egui::Context;
 use kat_core::capture::{BurstIq, OnAir, RfModulation};
@@ -15,7 +16,7 @@ use kat_core::spectrum::{LiveSpectrum, Row};
 use kat_radio::devices::{discover, kind_name, Discovery, FoundRadio, RadioKind};
 use kat_radio::recorder::{recording_file_name, RecordingStatus, RecordingSummary};
 use kat_radio::rx::{lo_for, Samples, Tap};
-use kat_radio::{RadioDevice, RadioEvent};
+use kat_radio::{RadioChoice, RadioDevice, RadioEvent};
 use serde::{Deserialize, Serialize};
 use std::cell::Cell;
 use std::collections::VecDeque;
@@ -67,7 +68,15 @@ pub struct Tuning {
     pub demodulation: Demodulation,
     /// A Flipper's receive preset (doctor-firmware); empty: its firmware's own.
     pub preset: String,
+    /// A Flipper is to use the CC1101 module on its header, where it has one.
+    pub external: bool,
     pub power: Power,
+}
+
+impl Tuning {
+    fn flipper_radio(&self) -> RadioChoice {
+        if self.external { RadioChoice::External } else { RadioChoice::Internal }
+    }
 }
 
 /// How strongly a HackRF sends: its VGA gain (0 to 47 dB), and its amplifier. A Flipper has one strength.
@@ -79,7 +88,7 @@ pub struct Power {
 
 impl Default for Tuning {
     fn default() -> Self {
-        Self { frequency: 433_920_000, lna: 24, vga: 20, amp: false, demodulation: Demodulation::Auto, preset: String::new(), power: Power { vga: 30, amp: false } }
+        Self { frequency: 433_920_000, lna: 24, vga: 20, amp: false, demodulation: Demodulation::Auto, preset: String::new(), external: false, power: Power { vga: 30, amp: false } }
     }
 }
 
@@ -94,6 +103,8 @@ pub struct Message {
     pub modulation: TxModulation,
     /// What it is, in a few words.
     pub what: String,
+    /// The code in it, if it is a remote's next one: the one after it goes on from this once it has gone out.
+    pub code: Option<Box<Code>>,
 }
 
 impl Message {
@@ -378,6 +389,8 @@ pub struct Shared {
     /// What is being sent now, how long it takes (µs) and since when; and what was sent.
     pub sending: Option<(Arc<TxWatch>, u64, Instant)>,
     pub sent: Vec<Sent>,
+    /// The codes that have gone out, to be remembered.
+    pub codes: Vec<Code>,
     demodulation: Demodulation,
     /// Receiving ended on its own.
     ended: bool,
@@ -454,6 +467,7 @@ impl Radio {
             air: Air::new(tuning.frequency),
             sending: None,
             sent: Vec::new(),
+            codes: Vec::new(),
             demodulation: tuning.demodulation,
             ended: false,
             searches: 0,
@@ -583,7 +597,8 @@ impl Radio {
     /// Why nothing can be sent now; None: it can.
     pub fn send_problem(&self) -> Option<String> {
         let s = self.shared();
-        if s.sending.is_some() {
+        // (A code that has gone out is remembered first, or it could go out once more.)
+        if s.sending.is_some() || !s.codes.is_empty() {
             return Some("Something is being sent.".into());
         }
         if s.recording.is_some() {
@@ -692,8 +707,10 @@ fn control(inbox: &Receiver<Command>, shared: &Arc<Mutex<Shared>>, ctx: &Context
                 lock(shared).state = State::Off;
             }
             Ok(Command::Tune(t)) => {
-                if let Some(Err(e)) = run.as_mut().map(|r| r.source.tune(&t, false)) {
-                    lock(shared).trouble.push(format!("The radio could not be set. {e:#}"));
+                match run.as_mut().map(|r| r.source.tune(&t, false)) {
+                    Some(Ok(Some(notice))) => lock(shared).notice = Some(notice),
+                    Some(Err(e)) => lock(shared).trouble.push(format!("The radio could not be set. {e:#}")),
+                    Some(Ok(None)) | None => {}
                 }
             }
             Ok(Command::Record(path)) => {
@@ -759,11 +776,18 @@ fn transmit(choice: &Choice, m: &Message, tuning: &Tuning, watch: &Arc<TxWatch>,
         }
         (None, Some(r), _) => r.transmit_watched(&m.pulses, m.frequency, &settings, Some(REST_US), watch),
         (None, None, Choice::Radio(found)) => {
-            let (events, _) = channel();
-            match RadioDevice::new(found, events, None, false) {
+            let (events, said) = channel();
+            let sent = match open(found, events, tuning, None) {
                 Some(mut r) => r.transmit_watched(&m.pulses, m.frequency, &settings, Some(REST_US), watch),
                 None => Err(anyhow::anyhow!("This KAT-GUI was built without HackRF support.")),
+            };
+            // Such as that a Flipper has no external radio, and used its own.
+            for event in said.try_iter() {
+                if let RadioEvent::Notice(text) = event {
+                    lock(shared).notice = Some(text);
+                }
             }
+            sent
         }
         (None, None, Choice::Playback(_)) => Err(anyhow::anyhow!("There is no radio.")),
     };
@@ -775,10 +799,20 @@ fn transmit(choice: &Choice, m: &Message, tuning: &Tuning, watch: &Arc<TxWatch>,
             let long = if watch.is_stopped() { (m.air_us() as f32 * watch.share()) as u64 } else { m.air_us() };
             // It began once the radio had been set up: it has just ended.
             let end_us = s.air.now_us;
+            // One that was stopped may have been heard: it is not sent again.
+            s.codes.extend(m.code.as_deref().filter(|_| !watch.is_stopped() || watch.share() > 0.0).cloned());
             s.sent.push(Sent { what: m.what.clone(), at: chrono::Local::now(), frequency: m.frequency, start_us: end_us.saturating_sub(long).max(start_us), end_us, stopped: watch.is_stopped() });
         }
         Err(e) => s.trouble.push(format!("It was not sent. {e:#}")),
     }
+}
+
+/// A radio that was found, set as far as it has to be before it is used. None: this program has no driver for it.
+fn open(found: &FoundRadio, events: Sender<RadioEvent>, tuning: &Tuning, preset: Option<&str>) -> Option<RadioDevice> {
+    Some(match RadioDevice::new(found, events, preset, false)? {
+        RadioDevice::Flipper(f) => RadioDevice::Flipper(f.with_radio(tuning.flipper_radio())),
+        r => r,
+    })
 }
 
 /// As long as sending `m` would take, at `speed`.
@@ -810,7 +844,7 @@ fn begin(choice: &Choice, tuning: &Tuning, shared: &Arc<Mutex<Shared>>, ctx: &Co
     let mut source = match choice {
         Choice::Radio(found) => {
             let preset = Some(tuning.preset.trim()).filter(|p| !p.is_empty());
-            let device = RadioDevice::new(found, events, preset, false);
+            let device = open(found, events, tuning, preset);
             Source::Radio(device.ok_or_else(|| anyhow::anyhow!("This KAT-GUI was built without HackRF support."))?)
         }
         Choice::Playback(path) => Source::Playback(Playback::new(path, events, speed)?),
@@ -877,16 +911,20 @@ fn start_recording(r: &mut RadioDevice, into: PathBuf) -> anyhow::Result<()> {
 }
 
 impl Source {
-    /// Set the radio as `t` says; `first`: it is not receiving yet.
-    fn tune(&mut self, t: &Tuning, first: bool) -> anyhow::Result<()> {
-        let Source::Radio(r) = self else { return Ok(()) };
+    /// Set the radio as `t` says; `first`: it is not receiving yet. What the user should know of it.
+    fn tune(&mut self, t: &Tuning, first: bool) -> anyhow::Result<Option<String>> {
+        let Source::Radio(r) = self else { return Ok(None) };
         r.set_lna_gain(t.lna)?;
         r.set_vga_gain(t.vga)?;
         r.set_amp_enable(t.amp)?;
         if first {
-            return Ok(());
+            return Ok(None);
         }
+        let mut notice = None;
         if let RadioDevice::Flipper(f) = r {
+            if f.radio() != t.flipper_radio() {
+                notice = Some(format!("Flipper: {}", f.set_radio(t.flipper_radio())?));
+            }
             let preset = Some(t.preset.trim().to_string()).filter(|p| !p.is_empty());
             if f.preset() != preset.as_deref() {
                 f.set_preset(preset)?;
@@ -895,7 +933,7 @@ impl Source {
         if r.rx_frequency() != t.frequency {
             r.set_frequency(t.frequency)?;
         }
-        Ok(())
+        Ok(notice)
     }
 }
 
@@ -987,6 +1025,20 @@ mod tests {
         assert!(air.clock.last().unwrap().0 == 9_000_000 && (chrono::Local::now() - air.time_of(9_000_000)).num_milliseconds() < 1_000);
     }
 
+    /// The external radio of a Flipper is asked for from its first use on, for receiving and for sending. (None is opened.)
+    #[test]
+    fn a_flipper_uses_the_radio_that_was_chosen() {
+        let found = FoundRadio::flipper("/dev/there-is-none".into(), None);
+        for external in [false, true] {
+            let (events, _) = channel();
+            let t = Tuning { external, ..Tuning::default() };
+            let Some(RadioDevice::Flipper(f)) = open(&found, events, &t, Some("F4")) else { panic!("no Flipper") };
+            assert_eq!((f.radio() == RadioChoice::External, f.preset(), f.is_connected()), (external, Some("F4"), false));
+        }
+        // Settings of an earlier version do not say.
+        assert!(!serde_json::from_str::<Tuning>(r#"{"frequency": 315000000}"#).unwrap().external);
+    }
+
     /// A Flipper reports pulses on a clock of its own, and sends no samples to set it by.
     #[test]
     fn presses_of_a_radio_without_samples_are_where_they_were_heard() {
@@ -994,7 +1046,7 @@ mod tests {
         let ctx = Context::default();
         let mut radio = Radio::new(&ctx, Tuning::default(), String::new(), How { discover: none, ..How::default() });
         assert!(radio.send_problem().is_some(), "without a radio nothing is sent");
-        let m = Message { pulses: vec![LevelDuration::new(true, 500)], frequency: 433_920_000, modulation: TxModulation::Ook, what: "Test".into() };
+        let m = Message { pulses: vec![LevelDuration::new(true, 500)], frequency: 433_920_000, modulation: TxModulation::Ook, what: "Test".into(), code: None };
         assert!(radio.send_message(m.clone()).is_err() && m.problem().is_none());
         assert!(Message { frequency: 43_392_000, ..m.clone() }.problem().is_some() && Message { pulses: Vec::new(), ..m.clone() }.problem().is_some());
         assert!(Message { pulses: vec![LevelDuration::new(true, 61_000_000)], ..m }.problem().is_some());

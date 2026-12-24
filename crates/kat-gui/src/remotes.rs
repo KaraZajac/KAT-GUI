@@ -1,6 +1,7 @@
 //! The Remotes screen: every remote that was heard, with all its presses from all recordings: which button and which
 //! counter, the frames lined up under each other, and how it sends.
 
+use crate::codes::Codes;
 use crate::keep;
 use crate::library::{self, At, Library, Press, Remote};
 use crate::protocols;
@@ -42,6 +43,8 @@ pub enum Go {
     Import { folder: bool },
     /// Forget what is kept of a remote of the list.
     Forget(usize),
+    /// Make a new remote.
+    Make,
 }
 
 /// What is chosen, and how it is shown.
@@ -106,7 +109,7 @@ impl Rows {
     }
 }
 
-pub fn show(ui: &mut Ui, library: &mut Library, desk: &mut Desk, p: &Palette) -> Option<Go> {
+pub fn show(ui: &mut Ui, library: &mut Library, desk: &mut Desk, codes: &Codes, p: &Palette) -> Option<Go> {
     let mut go = None;
     // Enter ends the typing of a name, and only that.
     let typing = ui.memory(|m| m.focused().is_some());
@@ -122,7 +125,7 @@ pub fn show(ui: &mut Ui, library: &mut Library, desk: &mut Desk, p: &Palette) ->
     if desk.remote.as_ref() != Some(&key) {
         (desk.remote, desk.press) = (Some(key.clone()), None);
     }
-    Panel::right("remotes-side").exact_size(if small { 250.0 } else { 292.0 }).resizable(false).frame(panel.inner_margin(Margin::same(16))).show(ui, |ui| side(ui, library, i, p));
+    Panel::right("remotes-side").exact_size(if small { 250.0 } else { 292.0 }).resizable(false).frame(panel.inner_margin(Margin::same(16))).show(ui, |ui| side(ui, library, i, codes, p));
     let rows = match desk.rows.take() {
         Some(r) if r.of.0 == key && r.of.1 == library.version => r,
         _ => Rows::new((key, library.version), &library.remotes[i]),
@@ -198,6 +201,7 @@ fn empty(ui: &mut Ui, library: &Library, p: &Palette, go: &mut Option<Go>) {
         if library.importing().is_none() && theme::primary(ui, p, "Import recordings").clicked() {
             *go = Some(Go::Import { folder: false });
         }
+        make(ui, go);
     });
 }
 
@@ -210,7 +214,7 @@ fn list(ui: &mut Ui, library: &mut Library, desk: &mut Desk, p: &Palette, go: &m
         desk.find.clear();
     }
     let shown: Vec<usize> = (0..library.remotes.len()).filter(|&i| library.remotes[i].has(&desk.find)).collect();
-    let below = 38.0 + 8.0 + if library.importing().is_some() { 38.0 } else { 0.0 };
+    let below = 2.0 * (38.0 + 8.0) + if library.importing().is_some() { 38.0 } else { 0.0 };
     let chosen = desk.remote.clone();
     let mut picked = None;
     ui.scope(|ui| {
@@ -237,6 +241,7 @@ fn list(ui: &mut Ui, library: &mut Library, desk: &mut Desk, p: &Palette, go: &m
     }
     ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
         let size = egui::vec2(ui.available_width(), 38.0);
+        ui.allocate_ui_with_layout(size, egui::Layout::centered_and_justified(egui::Direction::LeftToRight), |ui| make(ui, go));
         ui.allocate_ui_with_layout(size, egui::Layout::centered_and_justified(egui::Direction::LeftToRight), |ui| {
             if library.importing().is_some() {
                 ui.disable();
@@ -262,6 +267,13 @@ fn list(ui: &mut Ui, library: &mut Library, desk: &mut Desk, p: &Palette, go: &m
             });
         }
     });
+}
+
+/// The button that makes a new one.
+fn make(ui: &mut Ui, go: &mut Option<Go>) {
+    if ui.button("New remote").on_hover_text("Make a remote for a gate or a garage door of yours, to be taught to its receiver").clicked() {
+        *go = Some(Go::Make);
+    }
 }
 
 /// One remote of the list; whether it was clicked.
@@ -539,16 +551,21 @@ fn frames(ui: &mut Ui, remote: &Remote, rows: &Rows, chosen: &mut usize, as_bits
 }
 
 /// How it sends, one of its bursts, and what the user says of it.
-fn side(ui: &mut Ui, library: &mut Library, i: usize, p: &Palette) {
-    ScrollArea::vertical().id_salt("about-a-remote").auto_shrink([false, false]).show(ui, |ui| about(ui, library, i, p));
+fn side(ui: &mut Ui, library: &mut Library, i: usize, codes: &Codes, p: &Palette) {
+    ScrollArea::vertical().id_salt("about-a-remote").auto_shrink([false, false]).show(ui, |ui| about(ui, library, i, codes, p));
 }
 
-fn about(ui: &mut Ui, library: &mut Library, i: usize, p: &Palette) {
+fn about(ui: &mut Ui, library: &mut Library, i: usize, codes: &Codes, p: &Palette) {
     let r = &library.remotes[i];
     let h = &r.how;
     ui.label(RichText::new("How it sends").font(bold(14.0)));
     let mut lines = vec![("Frequency", format!("{:.3} MHz", f64::from(h.frequency_hz) / 1e6))];
     lines.extend([("Signal", h.signal.clone()), ("Coding", h.coding.clone()), ("Pulses", library::pulses(h)), ("Frame", library::frame(h))].into_iter().filter(|(_, v)| !v.is_empty()));
+    // Its counter is further on than any press of it says.
+    if let Some(c) = codes.last(&r.key()).filter(|c| !c.chosen) {
+        let counter = c.signal().counter.map_or(String::new(), |n| format!("counter {n:04X}, "));
+        lines.push(("Sent here", format!("{counter}{}", c.at.format("%-d %b %Y at %H:%M"))));
+    }
     facts(ui, p, "how", &lines);
     if !h.burst.is_empty() {
         ui.add_space(8.0);

@@ -17,16 +17,19 @@ use std::path::PathBuf;
 
 /// Where remotes are found most.
 const FREQUENCIES: [u32; 6] = [315_000_000, 390_000_000, 433_920_000, 434_420_000, 868_350_000, 915_000_000];
-/// The receive presets doctor-firmware's Flipper takes, and what they are for.
-const PRESETS: [(&str, &str); 9] = [
+/// The receive presets doctor-firmware's Flipper takes, and what they are for (KAT's list). F3, F2 and Honda1 it knows
+/// from its card's `setting_user` only.
+const PRESETS: [(&str, &str); 11] = [
     ("AM650", "on-off keyed, wide"),
     ("AM270", "on-off keyed"),
+    ("AM101", "on-off keyed, narrow"),
     ("FM238", "2-FSK, 2.4 kHz"),
     ("FM476", "Kia, Hyundai, Suzuki"),
     ("F4", "Ford, Jaguar Land Rover, Honda V2"),
     ("F3", "PSA, Hörmann"),
     ("F2", "Mazda"),
     ("Honda1", "Honda"),
+    ("FM12K", "Cardin S508"),
     ("FM20K", "Mercedes"),
 ];
 /// How much of a burst is drawn up close (µs).
@@ -505,9 +508,15 @@ fn gains(ui: &mut Ui, t: &mut Tuning, p: &Palette, kind: Option<RadioKind>) {
                     ui.selectable_value(&mut t.preset, name.to_string(), format!("{name}: {what}"));
                 }
             }).response.labelled_by(label.id);
+            external(ui, t);
         }
         None => {}
     }
+}
+
+/// Whether a Flipper uses the radio module on its header.
+pub fn external(ui: &mut Ui, t: &mut Tuning) {
+    ui.checkbox(&mut t.external, "External CC1101").on_hover_text("Use the radio module on the Flipper's header. Every firmware can send with it; receiving needs doctor-firmware. Without a module the Flipper's own radio is used");
 }
 
 /// A named slider with its value beside the name.

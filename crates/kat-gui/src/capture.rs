@@ -65,16 +65,24 @@ pub fn show(ui: &mut Ui, doc: &mut Doc, library: &Library, p: &Palette, saves: b
 pub fn saved_key(ui: &mut Ui, doc: &Doc, p: &Palette) {
     let Some(f) = doc.rec.frames.first() else { return };
     let bits = f.signal.data_count_bit;
+    let mut rows = vec![("Protocol", f.protocol.clone())];
+    rows.extend(f.remote().map(|r| ("Remote", r)));
+    rows.extend(f.signal.button.map(|_| ("Button", f.button_label())));
+    rows.extend(f.counter().map(|c| ("Counter", c)));
+    rows.extend([
+        ("Frequency", format!("{:.3} MHz", f64::from(doc.rec.frequency) / 1e6)),
+        ("Bits", bits.to_string()),
+        ("Data", format!("{:0w$X}", f.signal.data, w = bits.min(64).div_ceil(4))),
+    ]);
     egui::Frame::new().inner_margin(Margin::same(24)).show(ui, |ui| {
         ui.label(RichText::new("A saved key").font(bold(22.0)));
-        ui.add(egui::Label::new(RichText::new("This file holds the frame that was read, without the signal it came in, so there is no carrier to draw.").color(p.subtext)).wrap());
+        ui.add(egui::Label::new(RichText::new("This file holds a frame without the signal it is sent in, so there is no carrier to draw.").color(p.subtext)).wrap());
         ui.add_space(8.0);
-        facts(ui, p, "key", &[
-            ("Protocol", f.protocol.clone()),
-            ("Frequency", format!("{:.3} MHz", f64::from(doc.rec.frequency) / 1e6)),
-            ("Bits", bits.to_string()),
-            ("Data", format!("{:0w$X}", f.signal.data, w = bits.min(64).div_ceil(4))),
-        ]);
+        facts(ui, p, "key", &rows);
+        if kat_core::protocols::gate_buttons::is_gate(&f.protocol) {
+            ui.add_space(8.0);
+            ui.add(egui::Label::new(RichText::new("A receiver learns it like any remote: put the receiver into its learning mode, then send the code on Edit.").color(p.subtext)).wrap());
+        }
     });
 }
 

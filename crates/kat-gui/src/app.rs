@@ -1,5 +1,7 @@
 //! The program: which recordings are open, which screen is shown, and opening files.
 
+use crate::codes::{Codes, From};
+use crate::create::{self, Making};
 use crate::doc::{load, Doc, Loaded, Subject};
 use crate::library::{self, Library, Remote};
 use crate::notes::Mark;
@@ -109,6 +111,8 @@ struct Load {
     /// Show it as soon as it is there (the first of the files opened together), and this press of it on that screen.
     show: bool,
     press: Option<(usize, Screen)>,
+    /// A remote that was made just now: what it is to be called.
+    call: Option<String>,
     result: Receiver<Result<Loaded, String>>,
 }
 
@@ -151,6 +155,11 @@ pub struct App {
     pub keys: settings::Desk,
     /// The press that is being saved to a file of its own.
     pub keeping: Option<Keeping>,
+    /// A remote that is being made; and the names of those that were, by their files' checksums, until the library has them.
+    pub making: Option<Making>,
+    called: Vec<(String, String)>,
+    /// The last codes that were sent.
+    pub codes: Codes,
 }
 
 impl App {
@@ -184,6 +193,9 @@ impl App {
             shelf: protocols::Shelf::default(),
             keys: settings::Desk::new(keys),
             keeping: None,
+            making: None,
+            called: Vec::new(),
+            codes: Codes::new(dir.as_deref()),
             dir,
             recordings,
             radios: {
@@ -223,7 +235,7 @@ impl App {
         let (tx, result) = channel();
         let (from, dir) = (path.clone(), self.dir.clone());
         std::thread::spawn(move || drop(tx.send(load(&from, dir.as_deref(), set))));
-        self.loads.push(Load { name, path, order, show, press: None, result });
+        self.loads.push(Load { name, path, order, show, press: None, call: None, result });
     }
 
     /// A recording has been read: show it, in place of its last reading if there is one.
@@ -297,9 +309,10 @@ impl App {
                 Ok(r) => r,
                 Err(TryRecvError::Disconnected) => Err("It could not be read".to_string()),
             };
-            let Load { name, order, show, press, .. } = self.loads.remove(i);
+            let Load { name, order, show, press, call, .. } = self.loads.remove(i);
             match result {
                 Ok(loaded) => {
+                    self.called.extend(call.map(|c| (loaded.id.clone(), c)));
                     self.arrive(loaded, order, show);
                     if let (Some((press, screen)), Some(doc)) = (press, self.docs.iter_mut().find(|d| d.order == order)) {
                         doc.go_to(press);
@@ -334,6 +347,13 @@ impl App {
         }
         open.extend(heard.into_iter().filter(|(_, remotes)| !remotes.is_empty()));
         self.library.update(open);
+        // One that was made here is kept, by the name it was given.
+        for (id, name) in std::mem::take(&mut self.called) {
+            match self.library.remotes.iter().position(|r| r.sources.iter().any(|s| s.id == id)) {
+                Some(i) => self.library.edit(i, |r| r.name = name),
+                None => self.called.push((id, name)),
+            }
+        }
     }
 
     /// Show the remote that is on screen now, when the user goes to Remotes.
@@ -440,10 +460,11 @@ impl App {
     /// What the radios have to tell, and the recordings they have finished.
     fn hear_from_radios(&mut self) {
         let several = self.radios.several();
-        let mut finished = Vec::new();
+        let (mut finished, mut sent) = (Vec::new(), Vec::new());
         for u in &self.radios.all {
             let (trouble, recorded) = {
                 let mut s = u.radio.shared();
+                sent.append(&mut s.codes);
                 (std::mem::take(&mut s.trouble), std::mem::take(&mut s.recorded))
             };
             for t in trouble {
@@ -454,6 +475,11 @@ impl App {
                 }
             }
             finished.extend(recorded);
+        }
+        for code in sent {
+            if let Err(e) = self.codes.keep(code) {
+                self.complain(e);
+            }
         }
         for path in &finished {
             self.told.push(Note { text: format!("Recorded to {}", path.display()), bad: false });
@@ -472,7 +498,7 @@ impl App {
         let which = if self.radios.several() { format!(", {:.2} MHz", f64::from(rec.frequency) / 1e6) } else { String::new() };
         rec.name = format!("Heard until {}{which}", chrono::Local::now().format("%H:%M"));
         let number = u.number;
-        let loaded = |notes| Loaded { rec, id, notes, changed: false, parts: None, remotes: None };
+        let loaded = |notes| Loaded { rec, id, notes, changed: false, parts: None, remotes: None, saved: None };
         // It takes the place of the last look at what this radio heard.
         let place = match self.docs.iter().position(|d| d.is_live() && d.heard_by == Some(number)) {
             Some(i) => {
@@ -574,6 +600,20 @@ impl App {
             return;
         }
         let mut capture = kat_core::save::capture(&doc.rec, part.as_ref(), press);
+        let mut hint = None;
+        if let Some(saved) = &doc.saved {
+            // A key file says more than its frame.
+            (capture.rf_preset, capture.key_repeat, capture.raw_pairs) = (saved.rf_preset.clone(), saved.key_repeat, saved.raw_pairs.clone());
+            // Whoever goes on with the file must not send what was sent already.
+            if let Some(base) = self.codes.base(&doc.rec, 0, doc.id()).filter(|b| matches!(b.from, From::Sent(_))) {
+                let s = base.signal;
+                (capture.button, capture.counter, capture.crc_valid, capture.data, capture.data_count_bit, capture.data_extra) = (s.button, s.counter, s.crc_valid, s.data, s.data_count_bit, s.extra);
+                hint = Some(match s.counter {
+                    Some(c) => format!("It is saved as it stands now: with the last code sent from here, counter {c:04X}."),
+                    None => "It is saved as it stands now: with the last code sent from here.".to_string(),
+                });
+            }
+        }
         let at_us = part.as_ref().map_or(0, |p| p.start_us);
         if let Some(u) = self.radios.of(doc.id()).filter(|_| doc.is_live()) {
             let s = self.radios.all[u].radio.shared();
@@ -589,6 +629,19 @@ impl App {
         let which = press.map_or_else(|| format!("{:.2}s", at_us as f64 / 1e6), |i| format!("press_{}", i + 1));
         let id = doc.id().to_string();
         self.keeping = Some(Keeping::new(capture, button, &id, format!("{stem}_{which}"), &self.library));
+        if let Some(k) = &mut self.keeping {
+            k.hint = hint;
+        }
+    }
+
+    /// Open a remote that was made just now, to send its codes.
+    fn made(&mut self, path: PathBuf, name: String) {
+        self.told.push(Note { text: format!("Saved to {}", path.display()), bad: false });
+        let path = std::fs::canonicalize(&path).unwrap_or(path);
+        self.open(std::slice::from_ref(&path));
+        if let Some(load) = self.loads.iter_mut().find(|l| l.path == path) {
+            (load.press, load.call) = (Some((0, Screen::Edit)), Some(name));
+        }
     }
 
     /// Write what a radio heard to a file, and go on with that.
@@ -947,7 +1000,7 @@ impl eframe::App for App {
         }
         let (mut go, mut onward, mut from_edit, mut from_remotes, mut from_capture) = (None, None, None, None, None);
         match self.docs.get_mut(self.active) {
-            _ if screen == Screen::Remotes => from_remotes = remotes::show(ui, &mut self.library, &mut self.desk, p),
+            _ if screen == Screen::Remotes => from_remotes = remotes::show(ui, &mut self.library, &mut self.desk, &self.codes, p),
             _ if screen == Screen::Protocols => {
                 if let Some(protocols::Go::Remote(key)) = protocols::show(ui, &mut self.shelf, &self.library, p) {
                     self.desk.choose(key, None);
@@ -963,7 +1016,7 @@ impl eframe::App for App {
                 Screen::Reverse => onward = reverse::show(ui, doc, p, flavour, &mut self.picture),
                 Screen::Edit => {
                     let with = self.radios.sender();
-                    from_edit = edit::show(ui, doc, &mut self.radios.all[with].radio, p, self.recordings.is_some());
+                    from_edit = edit::show(ui, doc, &mut self.radios.all[with].radio, &mut self.codes, p, self.recordings.is_some());
                 }
                 Screen::Session => {
                     if session::show(ui, doc, p, flavour) {
@@ -1009,8 +1062,10 @@ impl eframe::App for App {
             Some(remotes::Go::Report(i)) => self.save_remote(i),
             Some(remotes::Go::Protocol(name)) => self.show_protocol(&name),
             Some(remotes::Go::Import { folder }) => self.choose_files(ui.ctx(), For::Library { folder }),
+            Some(remotes::Go::Make) => self.making = Some(Making::new()),
             Some(remotes::Go::Forget(i)) => {
-                if let Err(e) = self.library.forget(i) {
+                let codes = self.library.remotes.get(i).map(|r| r.key()).map_or(Ok(()), |key| self.codes.forget(&key));
+                for e in [self.library.forget(i), codes].into_iter().filter_map(Result::err) {
                     self.complain(e);
                 }
             }
@@ -1022,6 +1077,13 @@ impl eframe::App for App {
                 Some(Ok(Done::Closed)) => {}
                 Some(Ok(Done::Saved(path))) => self.told.push(Note { text: format!("Saved to {}", path.display()), bad: false }),
                 Some(Err(e)) => self.complain(e),
+            }
+        }
+        if let (Some(mut making), Some(into)) = (self.making.take(), self.recordings.clone()) {
+            match making.show(ui.ctx(), p, &into) {
+                None => self.making = Some(making),
+                Some(create::Done::Closed) => {}
+                Some(create::Done::Made { path, name }) => self.made(path, name),
             }
         }
         if let Some((path, order, set)) = self.docs.get_mut(self.active).and_then(|d| Some((d.rec.path.clone(), d.order, d.read_with.take()?))) {
@@ -1036,6 +1098,8 @@ impl eframe::App for App {
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        // The last code that was sent, if that was only just now.
+        self.hear_from_radios();
         if let Some(dir) = &self.dir {
             self.radios.keep(&dir.join("heard"), true);
         }

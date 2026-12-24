@@ -3,10 +3,11 @@
 
 use crate::bench::{Bench, Checked, Topic};
 use crate::capture;
+use crate::codes::{is_damaged, newest, Base, Codes, From};
 use crate::doc::{Doc, Work};
 use crate::frame::{self, hex, number, Draft};
 use crate::radio::{Message, Power, Radio, State};
-use crate::receiver::which;
+use crate::receiver::{external, which};
 use crate::reverse::{colored, kinds};
 use crate::theme::{self, body, bold, card, choice, mono, mono_bold, toggle, wide, Palette};
 use crate::time::{length, View};
@@ -15,6 +16,7 @@ use crate::wave;
 use eframe::egui::{self, Align2, Button, CentralPanel, ComboBox, DragValue, Margin, Panel, Pos2, Rect, RichText, ScrollArea, Sense, Slider, Stroke, TextEdit, Ui};
 use kat_core::analysis::check::{Check, Kind as Way};
 use kat_core::analysis::reverse::Bit;
+use kat_core::capture::Capture;
 use kat_core::edit::{self, Change};
 use kat_core::parts::Part;
 use kat_core::protocols::DecodedSignal;
@@ -128,21 +130,51 @@ pub struct Attempt {
     /// The value of the picked bits as it is typed, and which bits of which version it is of.
     typed: (String, (usize, usize), u64),
     form: Option<Form>,
-    /// The press's decode, when a protocol read it: what "Send next code" and the buttons encode
-    /// from. It advances in place after each send, so pressing again sends the next rolling code.
+    /// The remote it is of, when a protocol read the press: for "Send next code" and its buttons.
     encoder: Option<Enc>,
 }
 
-/// The source an encoder builds a captured remote's codes from, on the Edit panel.
+/// The remote that a press is of, as the encoders take it. Which code comes next is the business of [`Codes`]: that is
+/// the same whatever press is on screen.
 struct Enc {
     /// The protocol as it was decoded (a display name such as "KeeLoq (DoorHan)").
     protocol: String,
-    /// The decode the next send encodes from: the capture's, then each rolled frame after a send.
-    working: DecodedSignal,
-    /// One clean frame's pulses, for the remote's bit clock: the upload is re-timed to it, so KAT-GUI
-    /// sends at the remote's own clock, not the preset's. A single frame, not the whole press (its
-    /// gaps and part-copies would mislead the measurement).
-    clock_pulses: Vec<LevelDuration>,
+    /// The press on screen, by the copy that stands for it.
+    shown: DecodedSignal,
+    /// It is what the remote sends when a button is let go, or it came in damaged: no code is built on it.
+    is_release: bool,
+    is_damaged: bool,
+    /// That copy's pulses, for the remote's bit clock: the upload is re-timed to it, so KAT-GUI sends at the remote's
+    /// own clock, not the preset's. A single frame, not the whole press (its gaps and part-copies would mislead the
+    /// measurement).
+    clock: Vec<LevelDuration>,
+    /// How often a key file says that its code is sent.
+    repeat: Option<u32>,
+    /// What the remote can be sent, once that has been worked out.
+    can: Option<Work<tx::Actions>>,
+}
+
+impl Enc {
+    /// Press `n` of a recording, if a decoder read it.
+    fn new(rec: &Recording, n: usize) -> Option<Self> {
+        let f = rec.press_frame(n)?;
+        Some(Self {
+            protocol: f.protocol.clone(),
+            shown: f.signal.clone(),
+            is_release: f.is_release(),
+            is_damaged: is_damaged(rec, f),
+            clock: rec.pulses[f.pulses.clone()].to_vec(),
+            repeat: None,
+            can: None,
+        })
+    }
+}
+
+/// Where the press on screen is: its recording, what the library calls that, and its place among the presses.
+struct Place<'a> {
+    rec: &'a Recording,
+    id: &'a str,
+    press: Option<usize>,
 }
 
 impl Attempt {
@@ -156,17 +188,24 @@ impl Attempt {
         if let Some(f) = bench.and_then(|b| b.picked).filter(|f| f.1 < draft.bits.len()) {
             draft.picked = f;
         }
-        // The decode this press can be re-encoded from: the first copy a decoder read.
-        let encoder = part.copies.iter().find_map(|c| c.frame).map(|f| Enc {
-            protocol: rec.frames[f].protocol.clone(),
-            working: rec.frames[f].signal.clone(),
-            clock_pulses: rec.pulses[rec.frames[f].pulses.clone()].to_vec(),
-        });
+        let old = part.copies.iter().filter_map(|c| c.frame).map(|f| code_of(&rec.frames[f])).collect();
+        Self { old, encoder: part.press.and_then(|n| Enc::new(rec, n)), ..Self::sent_by(draft, recorded, hz, modulation) }
+    }
+
+    /// A key that was saved without its signal. There is nothing to change in it, but its codes can be sent.
+    fn of_saved(rec: &Recording, saved: &Capture) -> Self {
+        // A few files bring their pulses along, and of a few keys the encoder can make the same frame again.
+        let recorded = Wave::new(tx::again(saved).unwrap_or_default());
+        let encoder = Enc::new(rec, 0).map(|e| Enc { repeat: saved.key_repeat, ..e });
+        Self { encoder, ..Self::sent_by(Draft::default(), recorded, saved.heard_frequency(), saved.tx_modulation()) }
+    }
+
+    fn sent_by(draft: Draft, recorded: Wave, hz: u32, modulation: TxModulation) -> Self {
         Self {
             plain: draft.bits.is_empty(),
             draft,
             recorded,
-            old: part.copies.iter().filter_map(|c| c.frame).map(|f| code_of(&rec.frames[f])).collect(),
+            old: Vec::new(),
             made: None,
             asked: None,
             heard: None,
@@ -179,8 +218,13 @@ impl Attempt {
             checked: Vec::new(),
             typed: Default::default(),
             form: None,
-            encoder,
+            encoder: None,
         }
+    }
+
+    /// There are no pulses to send again: only the frame was saved.
+    fn is_silent(&self) -> bool {
+        self.recorded.pulses.is_empty()
     }
 
     /// Whether the bits it was made from are still what the press is read as: the clock can have been changed since, or the
@@ -233,7 +277,7 @@ impl Attempt {
         let Some(made) = &self.made else { return };
         let (hz, modulation) = (self.hz().unwrap_or(rec.frequency), self.modulation());
         let question = (of, hz, modulation.is_fsk());
-        if self.asked.is_none() && self.heard.as_ref().is_none_or(|h| h.0 != question) {
+        if self.asked.is_none() && !self.is_silent() && self.heard.as_ref().is_none_or(|h| h.0 != question) {
             let (pulses, protocol) = (copy(&made.now.pulses), bench.and_then(|b| b.protocol.clone()));
             let old = if self.plain || !self.draft.is_changed() { Vec::new() } else { self.old.clone() };
             self.asked = Some((question, Work::start(move || hear(&pulses, hz, modulation, protocol, &old))));
@@ -260,7 +304,7 @@ impl Attempt {
             (_, 1) => format!("{what}, 1 bit changed"),
             (_, n) => format!("{what}, {n} bits changed"),
         };
-        Some(Message { pulses, frequency: self.hz()?, modulation: self.modulation(), what })
+        Some(Message { pulses, frequency: self.hz()?, modulation: self.modulation(), what, code: None })
     }
 }
 
@@ -311,9 +355,34 @@ fn hear(pulses: &[LevelDuration], hz: u32, modulation: TxModulation, protocol: O
     Heard { words, good: left == 0 && f.check != Some(false) }
 }
 
-pub fn show(ui: &mut Ui, doc: &mut Doc, radio: &mut Radio, p: &Palette, may_save: bool) -> Option<Go> {
+/// A saved key: its frame, and the panel that sends its codes.
+fn saved_key(ui: &mut Ui, doc: &mut Doc, radio: &mut Radio, codes: &mut Codes, p: &Palette, may_save: bool) -> Option<Go> {
     let mut go = None;
-    let topic = if doc.rec.kind == Kind::Key { None } else { doc.topic(ui.ctx()) };
+    let (rec, saved) = (doc.rec.clone(), doc.saved.clone());
+    let kept = doc.attempts.remove(&0).or_else(|| Some(Attempt::of_saved(&rec, saved.as_deref()?)));
+    let mut attempt = kept;
+    Panel::right("edit-side").exact_size(292.0).resizable(false).frame(egui::Frame::new().fill(p.mantle).inner_margin(Margin::same(16))).show(ui, |ui| {
+        let Some(a) = &mut attempt else { return };
+        a.make(ui.ctx(), &rec, None);
+        let what = rec.press_frame(0).map_or_else(|| "A saved key".to_string(), |f| f.button_label());
+        let at = Place { rec: &rec, id: doc.id(), press: Some(0) };
+        ScrollArea::vertical().id_salt("send").auto_shrink([false, false]).show(ui, |ui| {
+            go = send(ui, a, radio, codes, &at, &what, p, may_save).map(|text| Go::Save(text, "signal.sub"));
+        });
+    });
+    CentralPanel::default().frame(egui::Frame::new().fill(p.base)).show(ui, |ui| capture::saved_key(ui, doc, p));
+    if let Some(a) = attempt {
+        doc.attempts.insert(0, a);
+    }
+    go
+}
+
+pub fn show(ui: &mut Ui, doc: &mut Doc, radio: &mut Radio, codes: &mut Codes, p: &Palette, may_save: bool) -> Option<Go> {
+    if doc.rec.kind == Kind::Key {
+        return saved_key(ui, doc, radio, codes, p, may_save);
+    }
+    let mut go = None;
+    let topic = doc.topic(ui.ctx());
     let taken = topic.and_then(|t| doc.take_bench(ui.ctx(), t));
     let waits = topic.is_none() || taken.is_none();
     let mut bench = taken.flatten().filter(|b| !b.slices.is_empty());
@@ -332,20 +401,17 @@ pub fn show(ui: &mut Ui, doc: &mut Doc, radio: &mut Radio, p: &Palette, may_save
     let mut touched = false;
     let panel = egui::Frame::new().fill(p.mantle).inner_margin(Margin::same(16));
     Panel::right("edit-side").exact_size(292.0).resizable(false).frame(panel).show(ui, |ui| {
-        if let (Some(a), Some((i, _))) = (&mut attempt, &press) {
+        if let (Some(a), Some((i, part))) = (&mut attempt, &press) {
             let what = bench.as_ref().map_or_else(|| "A signal".to_string(), |b| b.name(*i).to_string());
+            let at = Place { rec: &doc.rec, id: doc.id(), press: part.press };
             ScrollArea::vertical().id_salt("send").auto_shrink([false, false]).show(ui, |ui| {
-                if let Some(text) = send(ui, a, radio, &what, p, may_save) {
+                if let Some(text) = send(ui, a, radio, codes, &at, &what, p, may_save) {
                     go = Some(Go::Save(text, if a.plain || !a.draft.is_changed() { "signal.sub" } else { "changed.sub" }));
                 }
             });
         }
     });
     CentralPanel::default().frame(egui::Frame::new().fill(p.base)).show(ui, |ui| {
-        if doc.rec.kind == Kind::Key {
-            capture::saved_key(ui, doc, p);
-            return;
-        }
         egui::Frame::new().inner_margin(Margin { left: 16, right: 16, top: 12, bottom: 16 }).show(ui, |ui| {
             ui.spacing_mut().item_spacing = egui::vec2(10.0, 12.0);
             kinds(ui, doc, p, topic, "Change and send");
@@ -817,7 +883,8 @@ fn signal(ui: &mut Ui, a: &mut Attempt, p: &Palette) {
 }
 
 /// How it is sent, and the button. The text of a `.sub` file, when that was asked for.
-fn send(ui: &mut Ui, a: &mut Attempt, radio: &mut Radio, what: &str, p: &Palette, may_save: bool) -> Option<String> {
+#[allow(clippy::too_many_arguments)]
+fn send(ui: &mut Ui, a: &mut Attempt, radio: &mut Radio, codes: &mut Codes, at: &Place, what: &str, p: &Palette, may_save: bool) -> Option<String> {
     let mut save = None;
     ui.label(RichText::new("Send").font(bold(28.0)));
     ui.spacing_mut().item_spacing.y = 9.0;
@@ -861,17 +928,25 @@ fn send(ui: &mut Ui, a: &mut Attempt, radio: &mut Radio, what: &str, p: &Palette
             ui.add(DragValue::new(&mut a.deviation_khz).range(0.5..=100.0).speed(0.1).fixed_decimals(1).prefix("±").suffix(" kHz"));
         });
     }
-    ui.horizontal(|ui| {
-        label(ui, "Times");
-        ui.add(DragValue::new(&mut a.times).range(1..=TIMES));
-        if a.times > 1 {
-            ui.label(quiet("with"));
-            ui.add(DragValue::new(&mut a.pause_ms).range(1..=PAUSE).suffix(" ms")).on_hover_text("The pause between them");
-            ui.label(quiet("between"));
-        }
-    });
+    if !a.is_silent() {
+        ui.horizontal(|ui| {
+            label(ui, "Times");
+            ui.add(DragValue::new(&mut a.times).range(1..=TIMES));
+            if a.times > 1 {
+                ui.label(quiet("with"));
+                ui.add(DragValue::new(&mut a.pause_ms).range(1..=PAUSE).suffix(" ms")).on_hover_text("The pause between them");
+                ui.label(quiet("between"));
+            }
+        });
+    }
     let kind = radio.choice().and_then(|c| c.kind());
-    if kind != Some(kat_radio::devices::RadioKind::Flipper) {
+    if kind == Some(kat_radio::devices::RadioKind::Flipper) {
+        let before = radio.tuning.external;
+        external(ui, &mut radio.tuning);
+        if radio.tuning.external != before {
+            radio.tuned();
+        }
+    } else {
         let Power { vga, amp } = &mut radio.tuning.power;
         ui.horizontal(|ui| {
             label(ui, "Strength");
@@ -884,11 +959,12 @@ fn send(ui: &mut Ui, a: &mut Attempt, radio: &mut Radio, what: &str, p: &Palette
             ui.checkbox(amp, "Amplifier").on_hover_text("About 11 dB more");
         });
     }
-    encoder(ui, a, radio, sending.is_none(), p);
+    encoder(ui, a, radio, codes, at, sending.is_none(), p);
     ui.add_space(2.0);
-    let message = a.message(what);
-    let air = message.as_ref().map_or(0.0, |m| m.air_us() as f64);
-    ui.label(quiet(&format!("On the air for {}", length(air))));
+    let message = a.message(what).filter(|_| !a.is_silent());
+    if let Some(m) = &message {
+        ui.label(quiet(&format!("On the air for {}", length(m.air_us() as f64))));
+    }
     if let Some((_, h)) = &a.heard {
         egui::Frame::new().fill(p.tint(if h.good { p.green } else { p.yellow }, 0.2)).corner_radius(10.0).inner_margin(11.0).show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -896,6 +972,7 @@ fn send(ui: &mut Ui, a: &mut Attempt, radio: &mut Radio, what: &str, p: &Palette
         });
     }
     let why = message.as_ref().map_or(Some("This is no frequency.".to_string()), Message::problem).or_else(|| radio.send_problem());
+    let silent = a.is_silent();
     if let Some((watch, air_us, since)) = sending {
         ui.ctx().request_repaint();
         let share = if watch.share() > 0.0 { watch.share() } else { (since.elapsed().as_micros() as f32 / air_us.max(1) as f32).min(0.99) };
@@ -903,6 +980,12 @@ fn send(ui: &mut Ui, a: &mut Attempt, radio: &mut Radio, what: &str, p: &Palette
         let stop = Button::new(RichText::new("Stop sending").font(bold(15.0)).color(p.on_accent)).fill(p.red).stroke(Stroke::NONE);
         if wide(ui, true, stop, 44.0).clicked() {
             radio.stop_sending();
+        }
+    } else if silent {
+        // Only the encoder can send it, and that has its own buttons above.
+        ui.add(egui::Label::new(quiet("The signal itself was not saved, so there is nothing to send as it was recorded.")).wrap());
+        if let Some(why) = radio.send_problem() {
+            ui.add(egui::Label::new(quiet(&why)).wrap());
         }
     } else {
         let button = Button::new(RichText::new("Send now").font(bold(15.0)).color(if why.is_none() { p.on_accent } else { p.subtext })).fill(if why.is_none() { p.peach } else { p.surface0 }).stroke(Stroke::NONE);
@@ -923,7 +1006,7 @@ fn send(ui: &mut Ui, a: &mut Attempt, radio: &mut Radio, what: &str, p: &Palette
             ui.add(egui::Label::new(quiet(why)).wrap());
         }
     }
-    if may_save && wide(ui, message.is_some(), Button::new("Save this signal"), 34.0).on_hover_text("As a .sub file, for a Flipper Zero or to open it here").clicked() {
+    if may_save && !silent && wide(ui, message.is_some(), Button::new("Save this signal"), 34.0).on_hover_text("As a .sub file, for a Flipper Zero or to open it here").clicked() {
         save = message.map(|m| tx_sub_text(&m.pulses, m.frequency, m.modulation));
     }
     // What was sent, the latest first.
@@ -950,23 +1033,42 @@ fn send(ui: &mut Ui, a: &mut Attempt, radio: &mut Radio, what: &str, p: &Palette
 /// panel's frequency, keying and strength. Shown for a decoded press only; a remote whose codes KAT
 /// cannot build says why, and its press still goes out as recorded (the Send button below is Replay).
 /// `idle`: nothing is on the air just now.
-fn encoder(ui: &mut Ui, a: &mut Attempt, radio: &mut Radio, idle: bool, p: &Palette) {
-    if a.encoder.is_none() {
-        return;
-    }
-    let acts = {
-        let enc = a.encoder.as_ref().unwrap();
-        tx::actions(&enc.protocol, &enc.working)
-    };
+fn encoder(ui: &mut Ui, a: &mut Attempt, radio: &mut Radio, codes: &mut Codes, at: &Place, idle: bool, p: &Palette) {
+    let (Some(enc), Some(press)) = (&mut a.encoder, at.press) else { return };
     ui.add_space(4.0);
     ui.label(RichText::new("This remote").font(bold(16.0)));
-    if !acts.encodes {
+    let quiet = |ui: &mut Ui, text: &str| ui.add(egui::Label::new(RichText::new(text).color(p.subtext)).wrap());
+    let base = codes.base(at.rec, press, at.id);
+    let (protocol, shown) = (&enc.protocol, &enc.shown);
+    let can = enc.can.get_or_insert_with(|| {
+        // Of a press that no code is built on another one tells.
+        let from = base.as_ref().filter(|_| enc.is_damaged || enc.is_release).map_or(shown, |b| &b.signal).clone();
+        let protocol = protocol.clone();
+        Work::start(move || tx::actions(&protocol, &from))
+    });
+    let Some(can) = can.get(ui.ctx()).cloned() else {
+        ui.spinner();
+        return;
+    };
+    let base = match (base, can.refusal) {
+        (Some(base), None) => base,
         // KAT cannot build this remote's codes (decode-only, key/seed unknown, or replay-only): say
         // why, and leave Replay (the Send button below sends the press as recorded) as the way out.
-        if let Some(why) = &acts.refusal {
-            ui.add(egui::Label::new(RichText::new(why).color(p.subtext)).wrap());
+        (_, Some(why)) => {
+            quiet(ui, &why);
+            return;
         }
-        return;
+        (None, None) if enc.is_release => {
+            quiet(ui, "This is what the remote sends when a button is let go. A press of it is needed to go on from.");
+            return;
+        }
+        (None, None) => {
+            quiet(ui, "This press came in damaged, its check fails: no code is built on it.");
+            return;
+        }
+    };
+    if can.rolls {
+        goes_on_from(ui, codes, at, press, &base, enc.is_damaged || enc.is_release, radio, p);
     }
     // Why it cannot go out just now (nothing on the air; a frequency; a radio that transmits).
     let why = if !idle {
@@ -978,21 +1080,23 @@ fn encoder(ui: &mut Ui, a: &mut Attempt, radio: &mut Radio, idle: bool, p: &Pale
     };
     let blocked = why.is_some();
     let mut want: Option<tx::Want> = None;
-    let next = Button::new(RichText::new("Send next code").font(bold(15.0)).color(if blocked { p.subtext } else { p.on_accent }))
+    let words = if can.rolls { "Send next code" } else { "Send its code" };
+    let next = Button::new(RichText::new(words).font(bold(15.0)).color(if blocked { p.subtext } else { p.on_accent }))
         .fill(if blocked { p.surface0 } else { p.peach })
         .stroke(Stroke::NONE);
     let mut next = wide(ui, !blocked, next, 40.0);
     next = match &why {
         Some(why) => next.on_disabled_hover_text(why),
-        None => next.on_hover_text("The remote's own next rolling code"),
+        None if can.rolls => next.on_hover_text("The remote's own next rolling code, of the button of this press"),
+        None => next.on_hover_text("A fixed code: the remote sends the same with every press"),
     };
     if next.clicked() {
         want = Some(tx::Want::Next);
     }
-    if !acts.buttons.is_empty() {
+    if !can.buttons.is_empty() {
         ui.add_space(2.0);
         ui.horizontal_wrapped(|ui| {
-            for b in &acts.buttons {
+            for b in &can.buttons {
                 let mut button = ui.add_enabled(!blocked, Button::new(b.label.as_str()));
                 if let Some(why) = &why {
                     button = button.on_disabled_hover_text(why);
@@ -1004,29 +1108,78 @@ fn encoder(ui: &mut Ui, a: &mut Attempt, radio: &mut Radio, idle: bool, p: &Pale
         });
     }
     if let Some(want) = want {
-        send_code(a, radio, want);
+        if let Err(e) = send_code(a, radio, &base, can.rolls, want) {
+            radio.shared().trouble.push(e);
+        }
     }
 }
 
-/// Build and send the code `want` for the press on screen, then advance the working decode when its
-/// code rolled, so the next send is the one after. A refusal or a radio error goes to the trouble list.
-fn send_code(a: &mut Attempt, radio: &mut Radio, want: tx::Want) {
-    let built = {
-        let enc = a.encoder.as_ref().unwrap();
-        tx::build(&enc.protocol, &enc.working, want, &enc.clock_pulses)
+/// Which code of the remote was the last, and another choice: a receiver takes each of them once, and only one after the
+/// last it heard. `unfit`: no code is built on the press on screen.
+#[allow(clippy::too_many_arguments)]
+fn goes_on_from(ui: &mut Ui, codes: &mut Codes, at: &Place, press: usize, base: &Base, unfit: bool, radio: &mut Radio, p: &Palette) {
+    let saved = at.rec.kind == Kind::Key;
+    let code = {
+        let button = base.signal.button.map(|b| tx::button_of(&base.protocol, &base.signal, b));
+        let counter = base.signal.counter.map(|c| format!("counter {c:04X}"));
+        [button, counter].into_iter().flatten().collect::<Vec<_>>().join(", ")
     };
-    match built {
-        Ok(built) => {
-            let Some(frequency) = a.hz() else { return };
-            let message = Message { pulses: built.upload, frequency, modulation: a.modulation(), what: built.label };
-            if let Err(e) = radio.send_message(message) {
-                radio.shared().trouble.push(e);
-            } else if let Some(advanced) = built.advanced {
-                a.encoder.as_mut().unwrap().working = advanced;
+    let when = |t: chrono::DateTime<chrono::Local>| if t.date_naive() == chrono::Local::now().date_naive() { t.format("at %H:%M").to_string() } else { t.format("on %-d %b %Y").to_string() };
+    let words = match base.from {
+        From::Press(_) if saved => format!("After the code in the file: {code}"),
+        From::Press(i) if i == press => format!("After this press: {code}"),
+        From::Press(i) => format!("After press {}, the newest here: {code}", i + 1),
+        From::Sent(t) => format!("After the code sent {}: {code}", when(t)),
+        From::Chosen(_) => format!("After the one you chose: {code}"),
+    };
+    ui.add(egui::Label::new(RichText::new(words).color(p.subtext)).wrap());
+    // A frame that names no remote: whose the later presses are only the user can tell.
+    let nameless = at.rec.press_frame(press).is_some_and(|f| f.signal.serial.is_none());
+    let later = newest(at.rec, press).filter(|i| nameless && *i > press);
+    let done = match base.from {
+        From::Press(i) if i == press => match later {
+            None => Ok(()),
+            Some(later) => {
+                ui.add(egui::Label::new(RichText::new("These frames do not say which remote they are of. If the later presses here are this one's, go on from the last of them.").color(p.subtext)).wrap());
+                let last = ui.button("Go on from the newest").on_hover_text(format!("Press {}", later + 1));
+                if last.clicked() { codes.choose(at.rec, press, later, at.id) } else { Ok(()) }
             }
+        },
+        From::Chosen(_) => {
+            let back = if nameless { "Go on from this press" } else { "Go on from the newest" };
+            if ui.button(back).clicked() { codes.forget(&base.remote) } else { Ok(()) }
         }
-        Err(why) => radio.shared().trouble.push(why),
+        From::Press(_) | From::Sent(_) if unfit => Ok(()),
+        From::Press(_) | From::Sent(_) => {
+            let this = ui.button(if saved { "Go on from the file" } else { "Go on from this press" });
+            let this = this.on_hover_text("The codes after it may have been used already: a receiver does not take them again");
+            if this.clicked() { codes.choose(at.rec, press, press, at.id) } else { Ok(()) }
+        }
+    };
+    if let Err(e) = done {
+        radio.shared().trouble.push(e);
     }
+}
+
+/// Build and send the code `want` of the remote of the press on screen. When it has gone out, and its code rolls, the
+/// one after it goes on from there ([`crate::radio::Shared::codes`]).
+fn send_code(a: &Attempt, radio: &mut Radio, base: &Base, rolls: bool, want: tx::Want) -> Result<(), String> {
+    let (Some(enc), Some(frequency)) = (&a.encoder, a.hz()) else { return Ok(()) };
+    let order = tx::Order {
+        protocol: &enc.protocol,
+        // Two remotes with a fixed code each can look like one here: it is the press on screen that is sent.
+        from: if rolls { &base.signal } else { &enc.shown },
+        like: Some(&enc.shown).filter(|_| !enc.is_release),
+        recorded: &enc.clock,
+        repeat: enc.repeat,
+    };
+    let built = tx::build(&order, want)?;
+    let what = match built.sent.as_ref().and_then(|s| s.counter).filter(|_| rolls) {
+        Some(c) => format!("{}, next code {c:04X}", built.label),
+        None => built.label,
+    };
+    let code = built.sent.filter(|_| built.advanced).map(|sent| Box::new(base.after(&sent)));
+    radio.send_message(Message { pulses: built.upload, frequency, modulation: a.modulation(), what, code })
 }
 
 #[cfg(test)]

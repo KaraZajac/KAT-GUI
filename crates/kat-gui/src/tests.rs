@@ -8,6 +8,8 @@ use eframe::egui;
 use egui_kittest::kittest::{NodeT, Queryable};
 use egui_kittest::Harness;
 use kat_core::capture::{Capture, OnAir, RfModulation, StoredLevelDuration};
+use kat_core::radio::preset::TxModulation;
+use kat_core::radio::LevelDuration;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -43,6 +45,45 @@ fn made(dir: &Path, presses: u32) -> PathBuf {
     let path = dir.join("made.sub");
     std::fs::write(&path, format!("Filetype: Flipper SubGhz RAW File\nVersion: 1\nFrequency: 433920000\nPreset: FuriHalSubGhzPresetOok650Async\nProtocol: RAW\nRAW_Data: {}\n", words.join(" "))).unwrap();
     path
+}
+
+/// A gate remote that was never sold (a DoorHan's code with a number made up here): its key file, and what it sends when
+/// these buttons are pressed one after the other.
+pub fn gate_remote(buttons: &[u8]) -> (String, Vec<LevelDuration>) {
+    use crate::tx::{build, Order, Want};
+    use kat_core::protocols::add_manually::{fill, generate, Rng, TYPES};
+    kat_core::protocols::keys::load_keystore_from_embedded();
+    let ty = TYPES.iter().find(|t| t.id == "DoorHan_433_92").unwrap();
+    let mut rng = Rng::seeded(7);
+    let key = generate(&fill(ty, &mut rng), &mut rng).unwrap();
+    let capture = kat_core::export::flipper::capture_from_key(&key, &kat_core::protocols::ProtocolRegistry::new(), 0).unwrap();
+    let (protocol, mut from) = (capture.protocol_name().to_string(), capture.decoded_signal());
+    let mut pulses = vec![LevelDuration::new(false, 300_000)];
+    for &b in buttons {
+        let built = build(&Order { protocol: &protocol, from: &from, like: None, recorded: &[], repeat: None }, Want::Button(b)).unwrap();
+        assert!(built.advanced);
+        from = built.sent.unwrap();
+        pulses.extend(built.upload);
+        pulses.push(LevelDuration::new(false, 1_300_000));
+    }
+    (key.to_text(), pulses)
+}
+
+/// A recording of that remote.
+fn gate_recording(dir: &Path, buttons: &[u8]) -> PathBuf {
+    let path = dir.join("gate.sub");
+    std::fs::create_dir_all(dir).unwrap();
+    std::fs::write(&path, kat_core::radio::flipper_console::tx_sub_text(&gate_remote(buttons).1, 433_920_000, TxModulation::Ook)).unwrap();
+    path
+}
+
+/// The press in what was sent, as KAT reads it.
+fn read_back(m: &crate::radio::Message) -> kat_core::recording::Frame {
+    let quiet = LevelDuration::new(false, 400_000);
+    let pulses: Vec<LevelDuration> = std::iter::once(quiet).chain(m.pulses.iter().copied()).chain([quiet]).collect();
+    let rec = kat_core::recording::Recording::of_pulses("sent", &pulses, m.frequency, None);
+    assert_eq!(rec.presses.len(), 1, "{} is read as {:?}", m.what, rec.presses);
+    rec.press_frame(0).unwrap().clone()
 }
 
 /// No radio is looked for in a test: one that is plugged in stays untouched.
@@ -785,6 +826,51 @@ fn key_files_are_listed_and_a_key_is_added() {
 }
 
 /// Pictures of the screens these tests are about, into `KAT_GUI_SHOTS`.
+/// The panel that sends a remote's codes, a key that was saved, and the window that makes a remote.
+#[test]
+#[ignore = "draws pictures into KAT_GUI_SHOTS"]
+fn shots_of_codes() {
+    let dir = temp("shots-codes");
+    let Some(file) = library(ESCAPE) else { return };
+    for (flavour, colours) in [("mocha", None), ("latte", Some("Latte"))] {
+        let (mut h, sent) = start_sending(file.clone(), Some(dir.join(flavour)), f64::INFINITY);
+        if let Some(c) = colours {
+            click(&mut h, c);
+        }
+        click(&mut h, "Edit");
+        h.state_mut().docs[0].go_to(4);
+        h.run_steps(4);
+        until_says(&mut h, "After press 10");
+        h.run_steps(20);
+        shot(&mut h, &format!("codes-newest-{flavour}"));
+        send_code(&mut h, &sent, "Send next code");
+        until_says(&mut h, "After the code sent");
+        h.run_steps(20);
+        shot(&mut h, &format!("codes-sent-{flavour}"));
+        click(&mut h, "Remotes");
+        h.run_steps(10);
+        shot(&mut h, &format!("remotes-{flavour}"));
+        h.query_all_by_label("New remote").next().unwrap().click();
+        h.run_steps(10);
+        shot(&mut h, &format!("make-{flavour}"));
+        h.get_by_label("Find a type").focus();
+        h.run_steps(2);
+        h.get_by_label("Find a type").type_text("o-code");
+        h.run_steps(10);
+        shot(&mut h, &format!("make-not-{flavour}"));
+        click(&mut h, "Cancel");
+        let key = dir.join(format!("Garage-{flavour}.sub"));
+        std::fs::write(&key, gate_remote(&[]).0).unwrap();
+        h.state_mut().open(&[key]);
+        settle(&mut h);
+        click(&mut h, "Edit");
+        until_says(&mut h, "After the code in the file");
+        h.run_steps(20);
+        shot(&mut h, &format!("saved-key-{flavour}"));
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 #[test]
 #[ignore = "draws pictures into KAT_GUI_SHOTS"]
 fn shots_of_what_kat_knows() {
@@ -1882,6 +1968,196 @@ fn what_is_sent_can_be_stopped_and_saved() {
     let again = crate::radio::Message { pulses: rec.pulses.iter().map(|p| kat_core::radio::LevelDuration::new(p.level, p.duration_us)).collect(), ..whole };
     let first = received(&again);
     assert!(first.len() == 6 && first.iter().all(|f| *f == first[0]) && rec.frequency == 433_920_000, "{first:X?}");
+    drop(h);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Press a button that sends a code, once one can be sent, and read what went out.
+fn send_code(h: &mut Harness<'static, App>, sent: &std::sync::mpsc::Receiver<crate::radio::Message>, button: &str) -> (kat_core::recording::Frame, crate::radio::Message) {
+    until(h, "it cannot be sent", &|a| a.radios.all[a.radios.sender()].radio.send_problem().is_none());
+    until_says(h, "This remote");
+    let since = Instant::now();
+    while h.query_by_label(button).is_none() {
+        assert!(since.elapsed() < Duration::from_secs(20), "there is no button {button}");
+        std::thread::sleep(Duration::from_millis(5));
+        h.step();
+    }
+    click(h, button);
+    let m = sent.recv_timeout(Duration::from_secs(10)).unwrap();
+    until(h, "it is being sent", &|a| a.radio().shared().sending.is_none());
+    h.run_steps(3);
+    (read_back(&m), m)
+}
+
+fn until_says(h: &mut Harness<'static, App>, what: &str) {
+    let since = Instant::now();
+    while says(h, what).is_none() {
+        assert!(since.elapsed() < Duration::from_secs(20), "it does not say {what:?}, but {:?}", h.query_all_by_label_contains(what.split(' ').next().unwrap()).filter_map(|n| n.accesskit_node().label().or(n.value())).collect::<Vec<_>>());
+        std::thread::sleep(Duration::from_millis(5));
+        h.step();
+    }
+}
+
+/// A receiver takes a code once: the next one goes on from the newest, whichever press is on screen, and still does the
+/// next time the program runs. The button is that of the press on screen.
+#[test]
+fn the_next_code_goes_on_from_the_newest() {
+    let dir = temp("next-code");
+    let file = gate_recording(&dir, &[1, 2, 4, 1]);
+    let (mut h, sent) = start_sending(file.clone(), Some(dir.clone()), f64::INFINITY);
+    let rec = h.state().docs[0].rec.clone();
+    let newest = rec.press_frame(3).unwrap().signal.counter.unwrap();
+    let on = |h: &mut Harness<'static, App>, press: usize| {
+        h.state_mut().docs[0].go_to(press);
+        h.run_steps(4);
+    };
+    let is = |f: &kat_core::recording::Frame, press: usize, counter: u16| {
+        let was = &rec.press_frame(press).unwrap().signal;
+        assert_eq!((f.signal.serial, f.signal.button, f.signal.counter), (was.serial, was.button, Some(counter)));
+    };
+    click(&mut h, "Edit");
+    on(&mut h, 1);
+    until_says(&mut h, &format!("After press 4, the newest here: Button 1, counter {newest:04X}").replace("Button 1", rec.press_frame(3).unwrap().button.unwrap_or("Btn 0x1")));
+    is(&send_code(&mut h, &sent, "Send next code").0, 1, newest + 1);
+    assert!(says(&h, &format!("counter {:04X}", newest + 1)).is_some_and(|t| t.starts_with("After the code sent at ")));
+    on(&mut h, 2);
+    let (f, m) = send_code(&mut h, &sent, "Send next code");
+    is(&f, 2, newest + 2);
+    assert!(m.what.ends_with(&format!(", next code {:04X}", newest + 2)) && says(&h, &m.what).is_some(), "{}", m.what);
+    // Another day.
+    drop(h);
+    let (mut h, sent) = start_sending(file.clone(), Some(dir.clone()), f64::INFINITY);
+    click(&mut h, "Edit");
+    on(&mut h, 0);
+    is(&send_code(&mut h, &sent, "Send next code").0, 0, newest + 3);
+    // From an older press, because the user says so, and back to the newest that was recorded.
+    on(&mut h, 1);
+    click(&mut h, "Go on from this press");
+    until_says(&mut h, "After the one you chose");
+    is(&send_code(&mut h, &sent, "Send next code").0, 1, newest - 1);
+    click(&mut h, "Go on from this press");
+    click(&mut h, "Go on from the newest");
+    until_says(&mut h, "After press 4, the newest here");
+    is(&send_code(&mut h, &sent, "Send next code").0, 1, newest + 1);
+    // What did not go out is not counted.
+    drop(sent);
+    until(&mut h, "it cannot be sent", &|a| a.radio().send_problem().is_none());
+    click(&mut h, "Send next code");
+    until(&mut h, "it was sent", &|a| a.radio().shared().sending.is_none());
+    h.run_steps(3);
+    assert!(h.state().told().iter().any(|t| t.starts_with("It was not sent.")), "{:?}", h.state().told());
+    assert!(says(&h, &format!("counter {:04X}", newest + 1)).is_some_and(|t| t.starts_with("After the code sent at ")));
+    drop(h);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A key that was saved without its signal: its codes are sent as its file says, and it is saved again as it stands then.
+#[test]
+fn a_saved_key_is_sent() {
+    let dir = temp("saved-key");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("key.sub");
+    // 2-FSK, by its preset, on a frequency of its own.
+    let text = gate_remote(&[]).0.replace("FuriHalSubGhzPresetOok650Async", "FuriHalSubGhzPreset2FSKDev476Async").replace("433920000", "434420000");
+    std::fs::write(&path, &text).unwrap();
+    let (mut h, sent) = start_sending(path, Some(dir.clone()), f64::INFINITY);
+    let first = h.state().docs[0].rec.frames[0].signal.clone();
+    click(&mut h, "Edit");
+    until_says(&mut h, "The signal itself was not saved");
+    assert!(h.query_by_label("Send now").is_none() && h.query_by_label("Save this signal").is_none());
+    let (name, protocol) = (h.state().docs[0].rec.frames[0].button_label(), h.state().docs[0].rec.frames[0].protocol.clone());
+    until_says(&mut h, &format!("After the code in the file: {name}, counter {:04X}", first.counter.unwrap()));
+    let (f, m) = send_code(&mut h, &sent, "Send next code");
+    assert_eq!((f.signal.serial, f.signal.button, f.signal.counter), (first.serial, first.button, first.counter.map(|c| c + 1)));
+    assert!(m.frequency == 434_420_000 && matches!(m.modulation, TxModulation::Fsk { deviation_hz } if (47_000.0..48_000.0).contains(&deviation_hz)), "{:?}", m.modulation);
+    // One of its other buttons.
+    let other = crate::tx::actions(&protocol, &first).buttons.into_iter().find(|b| Some(b.code) != first.button).unwrap();
+    let (f, _) = send_code(&mut h, &sent, &other.label);
+    assert_eq!((f.signal.button, f.signal.counter), (Some(other.code), first.counter.map(|c| c + 2)));
+    // A Flipper that goes on with it must not begin with the old code.
+    click(&mut h, "Capture");
+    click(&mut h, "Save it as");
+    assert!(says(&h, &format!("with the last code sent from here, counter {:04X}", first.counter.unwrap() + 2)).is_some());
+    click(&mut h, "Flipper key");
+    click(&mut h, "Save");
+    let told = h.state().told().into_iter().find_map(|t| t.strip_prefix("Saved to ").map(PathBuf::from)).unwrap();
+    let again = kat_core::recording::open(&told).unwrap();
+    assert_eq!((again.frames[0].signal.button, again.frames[0].signal.counter), (Some(other.code), first.counter.map(|c| c + 2)));
+    assert!(std::fs::read_to_string(&told).unwrap().contains("2FSKDev476"));
+    drop(h);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A new remote for a gate: found in the list, given a name, sent, and kept with the code it is at.
+#[test]
+fn a_remote_is_made_and_sent() {
+    let dir = temp("make");
+    let sending = |dir: &Path| {
+        let (sink, sent) = std::sync::mpsc::channel();
+        let radio = How { discover: pretended, sink: Some(sink), speed: f64::INFINITY, ..How::default() };
+        (start_with(Start { recordings: Some(dir.join("recordings")), dir: Some(dir.join("data")), radio, ..Start::default() }), sent)
+    };
+    let (mut h, sent) = sending(&dir);
+    let choose = |h: &mut Harness<'static, App>, find: &str| {
+        click(h, "Remotes");
+        // (With no remote there it is offered in the middle as well.)
+        h.query_all_by_label("New remote").next().unwrap().click();
+        h.run_steps(3);
+        h.get_by_label("Find a type").focus();
+        h.run_steps(2);
+        h.get_by_label("Find a type").type_text(find);
+        h.run_steps(3);
+    };
+    let make = |h: &mut Harness<'static, App>, find: &str, name: &str| {
+        choose(h, find);
+        h.get_by_label("Name").focus();
+        h.run_steps(2);
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        h.run_steps(2);
+        h.get_by_label("Name").type_text(name);
+        h.run_steps(3);
+    };
+    // One that KAT cannot make says why.
+    choose(&mut h, "o-code one");
+    assert!(says(&h, "KAT cannot make this one: ").is_some() && h.query_by_label("Name").is_none() && h.get_by_label("Make it").accesskit_node().is_disabled());
+    click(&mut h, "Cancel");
+    // A rolling code, with a number of my own.
+    make(&mut h, "doorhan 433", "Garage");
+    let serial = h.get_by_label("Serial");
+    serial.focus();
+    h.run_steps(2);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.run_steps(2);
+    h.get_by_label("Serial").type_text("0ABCDE1");
+    h.run_steps(3);
+    click(&mut h, "Make it");
+    settle(&mut h);
+    until(&mut h, "it was not opened", &|a| a.screen == Screen::Edit && a.docs.len() == 1);
+    assert!(dir.join("recordings/Garage.sub").exists() && h.state().making.is_none());
+    let (f, m) = send_code(&mut h, &sent, "Send next code");
+    assert_eq!((f.protocol.as_str(), f.signal.serial, f.signal.counter, m.frequency), ("KeeLoq (DoorHan)", Some(0x00AB_CDE1), Some(4), 433_920_000));
+    // A fixed one has no next code.
+    make(&mut h, "princeton 433", "Shed");
+    click(&mut h, "Make it");
+    settle(&mut h);
+    until(&mut h, "it was not opened", &|a| a.docs.len() == 2 && a.active == 1);
+    until_says(&mut h, "Send its code");
+    assert!(says(&h, "After the code").is_none());
+    let (a, b) = (send_code(&mut h, &sent, "Send its code").0, send_code(&mut h, &sent, "Send its code").0);
+    assert!(a.protocol == "Princeton" && a.signal.data == b.signal.data);
+    until(&mut h, "they were not written", &|a| !a.library.has_unsaved());
+    drop(h);
+    // The next time both are in the list, and the garage's goes on where it was.
+    let (mut h, sent) = sending(&dir);
+    click(&mut h, "Remotes");
+    until(&mut h, "they are not there", &|a| !a.library.is_busy() && a.library.remotes.len() == 2);
+    h.run_steps(3);
+    let garage = says(&h, "Garage, KeeLoq").unwrap();
+    click(&mut h, &garage);
+    assert!(says(&h, "counter 0004, ").is_some(), "the last code sent is told");
+    click(&mut h, "Change and send");
+    settle(&mut h);
+    assert_eq!(send_code(&mut h, &sent, "Send next code").0.signal.counter, Some(5));
     drop(h);
     std::fs::remove_dir_all(&dir).unwrap();
 }
