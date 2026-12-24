@@ -73,5 +73,8 @@ jobs:
             libusb:p
             hackrf:p
 
+      # The program itself is the new version in a test of update.rs: one that runs is replaced.
       - name: Test
-        run: cargo test --locked
+        run: |
+          cargo build --locked
+          KAT_GUI_EXE="$(cygpath -w "$PWD/target/debug/kat-gui.exe")" cargo test --locked

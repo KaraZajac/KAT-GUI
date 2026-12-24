@@ -870,7 +870,6 @@ mod tests {
         format!("#!/bin/sh\necho '{answer}'\n").into_bytes()
     }
 
-    #[cfg(unix)]
     fn temp_dir(tag: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("kat_gui_update_{tag}_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -959,6 +958,53 @@ mod tests {
         assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), format!("kat-gui {}", Version::current()));
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "nothing left beside it");
         println!("it is in place, and starts");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// What runs in the place of KAT-GUI in the next test.
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "a program that runs for a while"]
+    fn runs_for_a_while() {
+        std::thread::sleep(Duration::from_secs(60));
+    }
+
+    /// `KAT_GUI_EXE=<a kat-gui.exe>`, as CI gives it: on Windows a program that runs cannot be overwritten. It is moved aside
+    /// and runs on, the new one is in its place, and the old one is deleted at a start when it runs no more.
+    #[cfg(windows)]
+    #[test]
+    fn a_program_is_replaced_while_it_runs() {
+        let Some(new) = std::env::var_os("KAT_GUI_EXE") else {
+            eprintln!("Skip: KAT_GUI_EXE is not set");
+            return;
+        };
+        let dir = temp_dir("running");
+        let (exe, old, dll) = (dir.join("kat-gui.exe"), dir.join("kat-gui.exe.old"), dir.join("some.dll"));
+        std::fs::copy(std::env::current_exe().unwrap(), &exe).unwrap();
+        std::fs::write(&dll, "old").unwrap();
+        let mut running = Command::new(&exe).args(["update::tests::runs_for_a_while", "--exact", "--ignored"]).stdout(Stdio::null()).spawn().unwrap();
+        std::thread::sleep(Duration::from_millis(500));
+        assert!(std::fs::write(&exe, "x").is_err(), "it could be overwritten, so this tests nothing");
+        let file = |name: &str, bytes: Vec<u8>| Unpacked { name: name.into(), bytes };
+        // One that is not a program: everything is as it was.
+        let broken = [file("kat-gui.exe", b"MZ not a program".to_vec()), file("some.dll", b"broken".to_vec())];
+        put_in_place(&exe, &broken, Version::current()).unwrap_err();
+        assert!(std::fs::metadata(&exe).unwrap().len() > 1_000_000 && std::fs::read(&dll).unwrap() == b"old" && !old.exists());
+        // The new one.
+        let files = [file("kat-gui.exe", std::fs::read(new).unwrap()), file("some.dll", b"new".to_vec())];
+        put_in_place(&exe, &files, Version::current()).unwrap();
+        assert!(running.try_wait().unwrap().is_none(), "the old one runs on");
+        let out = Command::new(&exe).arg("--version").output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), format!("kat-gui {}", Version::current()));
+        assert!(old.exists() && std::fs::read(&dll).unwrap() == b"new");
+        clean(&dir, "kat-gui.exe", true);
+        assert!(old.exists(), "it still runs");
+        running.kill().unwrap();
+        running.wait().unwrap();
+        clean(&dir, "kat-gui.exe", true);
+        let mut left: Vec<String> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        left.sort();
+        assert_eq!(left, ["kat-gui.exe", "some.dll"]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
