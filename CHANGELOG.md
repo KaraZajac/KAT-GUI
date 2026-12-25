@@ -2,7 +2,7 @@
 
 All notable changes to KAT-GUI are documented here.
 
-## [Unreleased]
+## [2.1.0] - 2026-12-24
 
 The window is laid out anew, so that one thing leads to the next, and says in words what you are looking at.
 
@@ -36,6 +36,7 @@ The window is laid out anew, so that one thing leads to the next, and says in wo
 - What is told at the top can be acted on: *Show it*, *Open the folder*, *Get it back*.
 - With many recordings open, all of them are in a list, and a click with the middle button closes one.
 - On Overview the remotes of a recording are listed by their names, and a click goes to the first press of one.
+- **Subaru V2: the button is read** (kat-core 2.1.0), as Lock, Unlock or Trunk.
 
 ### Changed
 
@@ -52,6 +53,7 @@ The window is laid out anew, so that one thing leads to the next, and says in wo
 
 ### Fixed
 
+- A recording of a 2016 Subaru BRZ's key (2-FSK) that KAT-GUI had read live read nothing when it was opened again (kat-core 2.1.0).
 - *Clear* on Live deleted everything heard at one click, with its safety copy.
 - Edit said that no checksum was found of frames whose checksum KAT's own decoder checks. It says now that it holds.
 - Edit and Waveform gave different lengths of the same frame, without a word. Edit says which of its bits KAT's decoder reads, and

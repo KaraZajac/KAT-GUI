@@ -675,7 +675,7 @@ fn what_was_just_heard_is_saved_as_samples() {
     click(&mut h, &format!("Save last {seconds} s"));
     until(&mut h, "it was not saved", &|a| !a.docs.is_empty() && !a.is_busy());
     let saved = h.state().docs[0].rec.path.clone();
-    assert!(saved.starts_with(&into) && saved.to_string_lossy().contains("_250000sps_"), "{}", saved.display());
+    assert!(saved.starts_with(into.canonicalize().unwrap()) && saved.to_string_lossy().contains("_250000sps_"), "{}", saved.display());
     assert!(std::fs::read(&saved).unwrap() == whole, "the very same samples");
     assert_eq!(h.state().docs[0].rec.presses.len(), 3);
     assert_eq!(h.state().screen, Screen::Live, "the radio stays in front");

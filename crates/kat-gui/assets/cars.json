@@ -42,6 +42,7 @@
 {"id": "SY5KHFNA433", "hz": [433920000], "keying": "FM", "reads": "no", "protocols": [], "from": 2014, "to": 2017, "cars": {"Kia": ["Cadenza", "K900"]}},
 {"id": "SY5XMFNA04", "hz": [315000000], "keying": "FM", "reads": "no", "protocols": [], "from": 2014, "to": 2017, "cars": {"Kia": ["Optima", "Rio", "Sorento"]}},
 {"id": "CQOFN00040", "hz": [314350000], "keying": "FM", "reads": "no", "protocols": [], "from": 2014, "to": 2018, "cars": {"Kia": ["Cerato", "Forte"]}},
+{"id": "HYQ14AHC", "hz": [315000000, 314350000], "keying": "FM", "reads": "yes", "protocols": ["Subaru V2"], "from": 2014, "to": 2018, "cars": {"Subaru": ["BRZ", "Crosstrek", "Forester", "Impreza", "Legacy", "Outback", "STI", "WRX", "XV"]}},
 {"id": "SY5XMFNA433", "hz": [433920000], "keying": "FM", "reads": "no", "protocols": [], "from": 2014, "to": 2018, "cars": {"Kia": ["Optima", "Sorento", "Sportage"]}},
 {"id": "CQOFN00100", "hz": [433920000], "keying": "FM", "reads": "no", "protocols": [], "from": 2014, "to": 2019, "cars": {"Kia": ["Forte", "Soul"]}},
 {"id": "GQ4-53T", "hz": [433920000], "keying": "AM", "reads": "yes", "protocols": ["Fiat V2"], "from": 2014, "to": 2020, "cars": {"Jeep": ["Cherokee"]}},
