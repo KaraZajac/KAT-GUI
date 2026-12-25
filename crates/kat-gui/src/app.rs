@@ -18,7 +18,7 @@ use crate::receiver::{self, Go};
 use crate::start::{self, Recent};
 use crate::theme::{self, bold, Flavour, Palette};
 use crate::time::length;
-use crate::{analysis, capture, cars, edit, live, paper, protocols, remotes, reverse, session, settings, strip, versus, waterfall};
+use crate::{analysis, capture, cars, edit, guide, live, paper, protocols, remotes, reverse, session, settings, strip, versus, waterfall};
 use eframe::egui::{self, Button, CentralPanel, Context, Margin, Panel, Pos2, RichText, ScrollArea, Sense, Shape, Stroke, Ui, WidgetInfo};
 use kat_core::recording::{IqSettings, Kind, Recording};
 use serde::{Deserialize, Serialize};
@@ -627,8 +627,8 @@ impl App {
     /// What the radios have to tell, and the recordings they have finished.
     fn hear_from_radios(&mut self) {
         let several = self.radios.several();
-        let (mut finished, mut sent) = (Vec::new(), Vec::new());
-        for u in &self.radios.all {
+        let (mut finished, mut sent, mut renamed) = (Vec::new(), Vec::new(), Vec::new());
+        for u in &mut self.radios.all {
             let (trouble, recorded) = {
                 let mut s = u.radio.shared();
                 sent.append(&mut s.codes);
@@ -641,7 +641,19 @@ impl App {
                     self.told.push(Note { text, bad: true, act: None });
                 }
             }
-            finished.extend(recorded);
+            for path in recorded {
+                // The raw samples of a key recorded button by button get the name of its recording, which is what is opened.
+                match u.guide.as_mut().and_then(|g| g.samples_named(&path)) {
+                    Some(new) => renamed.push(std::fs::rename(&path, &new).map(|()| new).map_err(|e| format!("The raw samples were not renamed: {e}"))),
+                    None => finished.push(path),
+                }
+            }
+        }
+        for done in renamed {
+            match done {
+                Ok(path) => self.tell(format!("The raw samples are in {}", path.display()), Some(Act::Show(path))),
+                Err(e) => self.complain(e),
+            }
         }
         for code in sent {
             if let Err(e) = self.codes.keep(code) {
@@ -653,6 +665,23 @@ impl App {
         }
         self.open(&finished);
         self.radios.settle();
+    }
+
+    /// A key recorded button by button has been opened: each of its presses gets the name of the button that was asked for, and
+    /// the recording a note of the car and what was pressed.
+    fn name_guided(&mut self, ctx: &Context) {
+        for u in &mut self.radios.all {
+            let Some(saved) = u.guide.as_mut().and_then(|g| g.saved.as_mut()).filter(|s| !s.named) else { continue };
+            let path = std::fs::canonicalize(&saved.path).unwrap_or_else(|_| saved.path.clone());
+            let Some(doc) = self.docs.iter_mut().find(|d| d.rec.path == path) else { continue };
+            let Some(parts) = doc.parts(ctx) else { continue };
+            let names = guide::names(&saved.tally, &saved.ignored, &saved.heard, &doc.rec, &parts, saved.from_us);
+            doc.name_these(&names);
+            if doc.notes.text.trim().is_empty() {
+                doc.notes.text = saved.note.clone();
+            }
+            saved.named = true;
+        }
     }
 
     /// Look at what was heard so far as at a recording.
@@ -1408,6 +1437,7 @@ impl eframe::App for App {
         self.gather(ctx);
         self.save_library(false);
         self.hear_from_radios();
+        self.name_guided(ctx);
         self.poll_recovery(ctx);
         self.paper_is_ready(ctx);
         if let Some(e) = self.news.arrivals() {
@@ -1517,7 +1547,10 @@ impl eframe::App for App {
                 let records = self.radios.front().radio.shared().recording.is_some();
                 let why_not = records.then_some("Stop recording first. A recording has one frequency");
                 match cars::show(ui, &mut self.garage, &self.library, p, why_not) {
-                    Some(cars::Go::Listen { hz, of }) => self.listen_for(&hz, &of),
+                    Some(cars::Go::Listen { hz, of, car }) => {
+                        self.radios.car = car;
+                        self.listen_for(&hz, &of);
+                    }
                     Some(cars::Go::Protocol(name)) => self.show_protocol(&name),
                     Some(cars::Go::Read(page)) => {
                         self.shelf.read(page);

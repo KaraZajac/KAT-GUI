@@ -14,6 +14,7 @@ mod doc;
 mod edit;
 mod fall;
 mod frame;
+mod guide;
 mod keep;
 mod keys;
 mod lanes;

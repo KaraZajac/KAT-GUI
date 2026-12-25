@@ -1,6 +1,7 @@
 //! The radios KAT-GUI listens with: one, or several at once, each tuned on its own and with a time line of its own.
 
 use crate::doc::Work;
+use crate::guide::Guide;
 use crate::library::{remotes_in, Remote};
 use crate::radio::{Choice, How, Radio, State, Tuning};
 use crate::receiver::Sight;
@@ -32,6 +33,8 @@ pub struct Unit {
     pub number: usize,
     pub radio: Radio,
     pub sight: Sight,
+    /// A key being recorded button by button.
+    pub guide: Option<Guide>,
     heard: Heard,
     /// What of it has been written down: its time of listening and so many bursts, when, and where.
     kept: (String, usize),
@@ -163,12 +166,14 @@ pub struct Radios {
     count: usize,
     /// The ones remembered from the last run are taken away again if they are not plugged in.
     unsure: bool,
+    /// The car the radios were last set for, as Cars named it.
+    pub car: String,
 }
 
 impl Radios {
     /// `look`: the time the live screens show, and the waterfall's brightness and contrast.
     pub fn new(ctx: &Context, saved: Vec<Saved>, look: (f64, f32, f32), how: How) -> Self {
-        let mut all = Self { all: Vec::new(), front: 0, ctx: ctx.clone(), unsure: saved.len() > 1, how, count: 0 };
+        let mut all = Self { all: Vec::new(), front: 0, ctx: ctx.clone(), unsure: saved.len() > 1, how, count: 0, car: String::new() };
         // What is to be played has a radio for each.
         let saved = if all.how.play.is_empty() { saved } else { vec![saved.first().cloned().unwrap_or_default(); all.how.play.len()] };
         for s in saved.into_iter().take(MOST) {
@@ -184,7 +189,7 @@ impl Radios {
         let play = self.how.play.get(self.all.len()).cloned();
         let how = How { play: play.into_iter().collect(), ..self.how.clone() };
         self.count += 1;
-        self.all.push(Unit { number: self.count, radio: Radio::new(&self.ctx, saved.tuning, saved.radio, how), sight: Sight::new(window, brightness, contrast), heard: Heard::default(), kept: Default::default(), kept_at: Instant::now(), kept_in: None });
+        self.all.push(Unit { number: self.count, radio: Radio::new(&self.ctx, saved.tuning, saved.radio, how), sight: Sight::new(window, brightness, contrast), guide: None, heard: Heard::default(), kept: Default::default(), kept_at: Instant::now(), kept_in: None });
     }
 
     pub fn front(&self) -> &Unit {

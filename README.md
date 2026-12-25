@@ -65,6 +65,12 @@ opened when you stop. **Save last 30 s** does the same for what was just heard, 
 the last half minute of its samples stays in memory (up to 128 MB for each radio). What was heard can also be saved as a Flipper
 `.sub`.
 
+**Record a key, button by button** asks for one button at a time: "Press Lock", three times, then Unlock, and so on, as you
+chose. Each press it hears of that key is taken for the button it asked for, and one whose check fails, or whose copies differ,
+is asked for again. A radio that hops stays where the key was heard first. At the end KAT-GUI saves one Flipper `.sub`, named
+as the library names its files (`2016_subaru_brz_key1_l3_u3_t3.sub`), and opens it with each press named and a note of the car
+and what was pressed. *Also keep the raw samples* records the IQ beside it, under the same name.
+
 ### A recording
 
 **Overview** lays the whole recording out in time, and says in words what it is.

@@ -595,6 +595,20 @@ impl Doc {
         self.touch();
     }
 
+    /// These parts, by their place, were these buttons (a key recorded button by button).
+    pub fn name_these(&mut self, names: &[(usize, String)]) {
+        let Work::Done(parts) = &self.parts else { return };
+        for (i, name) in names {
+            let Some(part) = parts.get(*i) else { continue };
+            self.notes.buttons.retain(|b| b.0 != part.start_us);
+            self.notes.buttons.push((part.start_us, name.clone()));
+        }
+        self.notes.buttons.sort();
+        self.benches.clear();
+        (self.chips, self.told, self.remotes, self.next) = (None, None, None, None);
+        self.touch();
+    }
+
     /// The remotes by the names the user gave their buttons.
     fn renamed(&self, mut remotes: Vec<Remote>) -> Vec<Remote> {
         if !self.notes.buttons.is_empty() {

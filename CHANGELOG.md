@@ -2,6 +2,17 @@
 
 All notable changes to KAT-GUI are documented here.
 
+## [Unreleased]
+
+### Added
+
+- **Record a key, button by button**, on Live. KAT-GUI asks for one button at a time ("Press Lock", three times, then Unlock,
+  …), takes each press it hears of that key for the button it asked for, and asks again for one that came in damaged: its
+  check fails, or its copies differ. A radio that hops stays where the key was heard first. At the end it saves one recording,
+  named as the library names its files (`2016_subaru_brz_key1_l3_u3_t3.sub`), which opens with each press named after its
+  button and a note of the car and what was pressed. Its raw samples can be kept too, under the same name. The car is the one
+  the radio was last set for on Cars.
+
 ## [2.2.0] - 2026-12-24
 
 Where a protocol has no checksum, the copies of a press say whether it came in whole; *Stay on … MHz* stops hopping where a

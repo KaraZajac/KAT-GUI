@@ -3471,6 +3471,81 @@ fn a_hopping_radio_stays_where_a_remote_was_heard() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// A press whose check fails came in damaged, and a key recorded button by button has it pressed again; one whose first copy
+/// failed and whose next held came in whole.
+#[test]
+fn a_damaged_press_is_told() {
+    let dir = temp("damaged");
+    std::fs::create_dir_all(&dir).unwrap();
+    for (name, sent, damaged) in [("whole", &[(0x49, 8), (0x49, 8)][..], false), ("damaged-first", &[(0x41, 8), (0x49, 3), (0x49, 8)], false), ("damaged", &[(0x41, 8), (0x41, 8)], true)] {
+        let rec = kat_core::recording::open(&copies(&dir, name, sent)).unwrap();
+        let heard = crate::guide::heard(&rec, 0, rec.length_us() + crate::guide::DONE_US);
+        assert_eq!(heard.iter().map(|h| h.damaged).collect::<Vec<_>>(), [damaged], "{name}");
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A key recorded button by button: KAT-GUI asks for each button in turn and takes the presses it hears for it; at the end it
+/// saves one recording, named after the car and the buttons, which opens with each press named and a note of what was pressed.
+#[test]
+fn a_key_is_recorded_button_by_button() {
+    let dir = temp("guide");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let into = dir.join("recordings");
+    let mut h = start_with(Start { recordings: Some(into.clone()), radio: How { discover: pretended, ..How::default() }, ..Start::default() });
+    until(&mut h, "no radio found", &|a| a.radio().choice().is_some());
+    click(&mut h, "Live");
+    let ctx = h.ctx.clone();
+    let _tap = h.state().radio().pretend_to_hear(&ctx, false);
+    click(&mut h, "Record a key, button by button");
+    h.get_by_label("Car").focus();
+    h.run_steps(2);
+    h.get_by_label("Car").type_text("2016 Subaru BRZ");
+    h.run_steps(2);
+    click(&mut h, "Button Trunk");
+    shot(&mut h, "guide-plan");
+    click(&mut h, "Start");
+    assert!(h.query_by_label("Press Lock").is_some() && h.get_by_label("Record IQ").accesskit_node().is_disabled());
+    // A made-up remote: three presses of one button, then three of another, 1.3 s apart.
+    let pulses = gate_remote(&[1, 1, 1, 2, 2, 2]).1;
+    let length: u64 = pulses.iter().map(|p| u64::from(p.duration_us)).sum();
+    let pairs = pulses.iter().map(|p| StoredLevelDuration { level: p.level, duration_us: p.duration_us }).collect();
+    let mut c = Capture::from_pairs_with_rf(0, 433_920_000, pairs, Some(RfModulation::AM));
+    c.on_air = Some(OnAir { session: 1, start_us: 0, end_us: length, signal_us: 0 });
+    let ends: Vec<u64> = {
+        let mut s = h.state().radio().shared();
+        s.air.live.hear(c, 500_000, None);
+        s.air.live.recording().presses.iter().map(|p| p.end_us).collect()
+    };
+    assert_eq!(ends.len(), 6);
+    // Time goes on: a press counts once nothing more of it can come.
+    let time = |h: &mut Harness<'static, App>, us: u64| {
+        h.state().radio().shared().air.now_us = us;
+        h.run_steps(3);
+    };
+    time(&mut h, ends[1] + 100_000);
+    assert!(h.query_by_label("Once more.").is_none() && h.query_by_label("2 more times.").is_some(), "the second press is not done yet");
+    time(&mut h, ends[2] + 800_000);
+    assert!(h.query_by_label("Press Unlock").is_some() && h.query_by_label("Lock: 3 times").is_some());
+    shot(&mut h, "guide-ask");
+    time(&mut h, ends[5] + 800_000);
+    assert!(h.query_by_label("That was all").is_some());
+    time(&mut h, ends[5] + 2_500_000);
+    until(&mut h, "the recording was not opened and named", &|a| a.docs.iter().any(|d| d.notes.buttons.len() == 6));
+    let doc = h.state().docs.iter().find(|d| d.notes.buttons.len() == 6).unwrap();
+    assert!(doc.rec.path.ends_with("2016_subaru_brz_key1_l3_u3.sub"), "{}", doc.rec.path.display());
+    let names: Vec<&str> = doc.notes.buttons.iter().map(|b| b.1.as_str()).collect();
+    assert_eq!(names, ["Lock", "Lock", "Lock", "Unlock", "Unlock", "Unlock"]);
+    assert_eq!(doc.notes.text, "2016 Subaru BRZ, key 1, recorded button by button: Lock 3 times and Unlock 3 times.");
+    assert!(h.query_by_label("Saved").is_some() && h.query_by_label("Next key").is_some());
+    shot(&mut h, "guide-saved");
+    click(&mut h, "Close");
+    assert!(h.query_by_label("Record a key, button by button").is_some() && !h.get_by_label("Record IQ").accesskit_node().is_disabled());
+    drop(h);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// A remote whose frames have no checksum: how many copies of each press read alike says that it came in whole, on Waveform,
 /// in the words, in the row of presses, in Remotes and in the report.
 #[test]

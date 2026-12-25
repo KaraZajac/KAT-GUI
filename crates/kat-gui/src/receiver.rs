@@ -1,6 +1,7 @@
 //! The receiver's panel beside the live screens, and how those screens look at what is heard.
 
 use crate::fall::{Fall, Look};
+use crate::guide::{self, Guide, Plan};
 use crate::library::Library;
 use crate::radio::{Air, Choice, Close, Demodulation, Radio, State, Tuning};
 use crate::radios::{Radios, Unit, MOST};
@@ -238,8 +239,9 @@ pub fn light(ui: &Ui, p: &Palette, at: Pos2, state: State) {
 pub fn side(ui: &mut Ui, radios: &mut Radios, p: &Palette, into: Option<&PathBuf>, waterfall: bool) -> Option<Go> {
     let several = radios.several();
     let (mut toggle, mut remove) = (false, false);
-    let Unit { radio, sight, .. } = radios.front_mut();
-    let go = about(ui, radio, sight, p, into, waterfall, several.then_some((&mut toggle, &mut remove)));
+    let car = radios.car.clone();
+    let Unit { radio, sight, guide, .. } = radios.front_mut();
+    let go = about(ui, radio, sight, (guide, &car), p, into, waterfall, several.then_some((&mut toggle, &mut remove)));
     if toggle {
         radios.toggle(false);
     }
@@ -250,9 +252,11 @@ pub fn side(ui: &mut Ui, radios: &mut Radios, p: &Palette, into: Option<&PathBuf
     go
 }
 
-/// `alone`: with several radios each is started, and taken away, by itself.
+/// `guided`: a key that is recorded button by button, and the car the radio was last set for. `alone`: with several radios
+/// each is started, and taken away, by itself.
 #[allow(clippy::too_many_arguments)]
-fn about(ui: &mut Ui, radio: &mut Radio, sight: &mut Sight, p: &Palette, into: Option<&PathBuf>, waterfall: bool, alone: Option<(&mut bool, &mut bool)>) -> Option<Go> {
+fn about(ui: &mut Ui, radio: &mut Radio, sight: &mut Sight, guided: (&mut Option<Guide>, &str), p: &Palette, into: Option<&PathBuf>, waterfall: bool, alone: Option<(&mut bool, &mut bool)>) -> Option<Go> {
+    let (guide, car) = guided;
     let mut go = None;
     let (state, samples, recording, clipped) = {
         let s = radio.shared();
@@ -284,12 +288,26 @@ fn about(ui: &mut Ui, radio: &mut Radio, sight: &mut Sight, p: &Palette, into: O
                 *remove = ui.button("Remove").on_hover_text("Stop it, and go on without it. What only it has heard is forgotten").clicked();
             });
         }
+        if let Some(g) = guide.as_mut() {
+            let frame = egui::Frame::new().fill(p.tint(p.mauve, 0.1)).stroke(Stroke::new(1.0, p.tint(p.mauve, 0.5))).corner_radius(10.0).inner_margin(Margin::same(12));
+            let go = frame.show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                g.show(ui, radio, p, into)
+            });
+            match go.inner {
+                Some(guide::Go::Close) => *guide = None,
+                Some(guide::Go::Again(plan)) => *guide = Some(Guide::new(plan)),
+                None => {}
+            }
+        }
+        // While a key is recorded the radio stays where it is: another frequency would end the recording.
+        let recording_a_key = guide.as_ref().is_some_and(Guide::is_recording);
         let choice = radio.choice();
         let kind = choice.as_ref().and_then(Choice::kind);
         let (can_hop, hops) = (choice.as_ref().is_some_and(Choice::can_hop), radio.hops());
         if matches!(choice, Some(Choice::Playback(_))) {
             ui.add(egui::Label::new(RichText::new("Played as if a radio heard it.").color(p.subtext)).wrap());
-        } else {
+        } else if !recording_a_key {
             frequency(ui, &mut radio.tuning, sight, p, hops);
             if let Some(hz) = stay {
                 let button = Button::new(RichText::new(format!("Stay on {} MHz", mhz(hz))).font(bold(14.0))).fill(p.tint(p.mauve, 0.26)).stroke(Stroke::new(1.0, p.mauve));
@@ -301,13 +319,16 @@ fn about(ui: &mut Ui, radio: &mut Radio, sight: &mut Sight, p: &Palette, into: O
             if ui.button("Set it for a car").on_hover_text("Find the car, see what its keys send on, and have the radio set for them").clicked() {
                 go = Some(Go::Cars);
             }
+            if guide.is_none() && ui.button("Record a key, button by button").on_hover_text("KAT-GUI asks for one button at a time, names each press after it, and saves one recording of the key").clicked() {
+                *guide = Some(Guide::new(Plan::new(car)));
+            }
             if can_hop && !hops {
                 not_heard(ui, p, &[radio.tuning.frequency]);
             }
         }
         demodulation(ui, &mut radio.tuning, p);
         gains(ui, &mut radio.tuning, p, kind);
-        if can_hop {
+        if can_hop && !recording_a_key {
             hopping(ui, &mut radio.tuning, sight, p, recording.is_some());
         }
 
@@ -330,6 +351,7 @@ fn about(ui: &mut Ui, radio: &mut Radio, sight: &mut Sight, p: &Palette, into: O
         }
     });
     ui.add_space(6.0);
+    let recording_a_key = guide.as_ref().is_some_and(Guide::is_recording);
     let (any, press) = {
         let s = radio.shared();
         let rec = s.air.live.recording();
@@ -354,6 +376,7 @@ fn about(ui: &mut Ui, radio: &mut Radio, sight: &mut Sight, p: &Palette, into: O
             (State::On, Some(Choice::Playback(_))) => Some("This is a recording already"),
             (State::On, _) if !samples => Some("This radio gives no raw samples"),
             (State::On, _) if radio.hops() => Some("Stop hopping first. A recording has one frequency"),
+            (State::On, _) if recording_a_key => Some("A key is being recorded, button by button"),
             (State::On, _) if into.is_some() => None,
             _ => Some("Start the radio first"),
         };
@@ -408,7 +431,7 @@ fn save_last(ui: &mut Ui, radio: &Radio, size: egui::Vec2, samples: bool, into: 
 }
 
 /// The frequency the radio was on from `from` to `to` on the time line (µs): where a press was heard while it hopped.
-fn heard_on(air: &Air, from: u64, to: u64) -> Option<u32> {
+pub fn heard_on(air: &Air, from: u64, to: u64) -> Option<u32> {
     let rows = air.rows.as_ref()?;
     let n = rows.first_after(from as f64);
     let at = rows.kept().contains(&n).then(|| rows.row(n).0)?;

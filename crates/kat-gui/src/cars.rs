@@ -102,8 +102,8 @@ pub struct Garage {
 /// What a button of the screen leads to.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Go {
-    /// Set the radio to these for the keys of a car, and listen.
-    Listen { hz: Vec<u32>, of: String },
+    /// Set the radio to these for the keys of a car, and listen. `of`: the car in words; `car`: its year, make and model.
+    Listen { hz: Vec<u32>, of: String, car: String },
     Protocol(String),
     /// This remote, by its key.
     Remote(String),
@@ -297,6 +297,7 @@ fn page(ui: &mut Ui, car: &Car, year: Option<u16>, all: &[Entry], library: &Libr
         keys.retain(|k| (k.from..=k.to).contains(&y));
     }
     let when = year.map_or(String::new(), |y| format!(" of {y}"));
+    let plain = year.map_or_else(|| car.name(), |y| format!("{y} {}", car.name()));
 
     section(ui, "Sold in North America");
     if keys.is_empty() {
@@ -306,7 +307,7 @@ fn page(ui: &mut Ui, car: &Car, year: Option<u16>, all: &[Entry], library: &Libr
         };
         quiet(ui, p, format!("{what} Most keys there send on 315 MHz, others on 433.92."));
         if sent_on(ui, p, "Most keys", &MOSTLY, true, why_not, |_| {}) {
-            *go = Some(Go::Listen { hz: MOSTLY.to_vec(), of: format!("a {}{when}", car.name()) });
+            *go = Some(Go::Listen { hz: MOSTLY.to_vec(), of: format!("a {}{when}", car.name()), car: plain.clone() });
         }
     }
     for (n, k) in keys.iter().enumerate() {
@@ -338,7 +339,7 @@ fn page(ui: &mut Ui, car: &Car, year: Option<u16>, all: &[Entry], library: &Libr
             line.on_hover_text(format!("The FCC ID is printed on the key.\n{}", every.join("\n")));
         });
         if listen {
-            *go = Some(Go::Listen { hz: k.hz.clone(), of: format!("a {} of {years}", car.name()) });
+            *go = Some(Go::Listen { hz: k.hz.clone(), of: format!("a {} of {years}", car.name()), car: plain.clone() });
         }
     }
     if keys.iter().any(|k| k.reads == Reads::No) {
@@ -357,7 +358,7 @@ fn page(ui: &mut Ui, car: &Car, year: Option<u16>, all: &[Entry], library: &Libr
         quiet(ui, p, format!("{some}In Japan it is around 315 MHz."));
     });
     if listen {
-        *go = Some(Go::Listen { hz: there.to_vec(), of: format!("a {}{when}", car.name()) });
+        *go = Some(Go::Listen { hz: there.to_vec(), of: format!("a {}{when}", car.name()), car: plain.clone() });
     }
 
     let own = decoders(all, &car.make);
