@@ -3442,6 +3442,55 @@ fn a_hopping_radio_is_shown_and_not_recorded() {
     assert!(h.get_by_label("Hop over frequencies").accesskit_node().is_disabled());
 }
 
+/// A remote heard while the radio hops: one click stays on the frequency it was heard on, and it can be recorded there.
+#[test]
+fn a_hopping_radio_stays_where_a_remote_was_heard() {
+    let dir = temp("stay");
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut h = start_with(Start { recordings: Some(dir.clone()), radio: How { discover: pretended, ..How::default() }, ..Start::default() });
+    until(&mut h, "no radio found", &|a| a.radio().choice().is_some());
+    click(&mut h, "Live");
+    click(&mut h, "Hop over frequencies");
+    hopped(&mut h, &[315_000_000, 433_920_000, 868_350_000], 10, 4..5);
+    assert!(h.query_by_label_contains("Stay on").is_none(), "nothing was heard yet");
+    // A remote, heard while the radio stood on 433.92 MHz: its fifth stop, from 0.4 to 0.5 s.
+    {
+        let made = kat_core::recording::open(&made(&dir, 1)).unwrap();
+        let pairs = made.pulses.iter().map(|p| StoredLevelDuration { level: p.level, duration_us: p.duration_us }).collect();
+        let mut c = Capture::from_pairs_with_rf(0, 433_920_000, pairs, Some(RfModulation::AM));
+        c.on_air = Some(OnAir { session: 1, start_us: 0, end_us: made.length_us(), signal_us: 0 });
+        h.state().radio().shared().air.live.hear(c, 420_000, None);
+    }
+    h.run_steps(3);
+    assert!(h.get_by_label("Record IQ").accesskit_node().is_disabled());
+    shot(&mut h, "stay");
+    click(&mut h, "Stay on 433.920 MHz");
+    let t = &h.state().radio().tuning;
+    assert_eq!((t.hop, t.frequency), (false, 433_920_000));
+    assert!(!h.get_by_label("Record IQ").accesskit_node().is_disabled() && h.query_by_label_contains("Stay on").is_none());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A remote whose frames have no checksum: how many copies of each press read alike says that it came in whole, on Waveform,
+/// in the words, in the row of presses, in Remotes and in the report.
+#[test]
+fn copies_say_whether_a_press_came_in_whole() {
+    let dir = temp("copies");
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut h = start(vec![made(&dir, 3)], Some(dir.join("data")));
+    click(&mut h, "Waveform");
+    assert_eq!(h.state().docs[0].rec.copies_alike(0), Some((2, 2)));
+    assert!(says(&h, "None. 2 copies alike").is_some());
+    assert!(says(&h, "but every press was read the same in two copies or more, so they came in whole").is_some());
+    let ctx = h.ctx.clone();
+    let chips = h.state_mut().docs[0].chips(&ctx).unwrap();
+    assert!(chips.iter().all(|c| c.about.ends_with("\n2 copies alike")), "{:?}", chips[0].about);
+    until(&mut h, "the remote is not listed", &|a| !a.library.remotes.is_empty());
+    let press = &h.state().library.remotes[0].sources[0].presses[0];
+    assert_eq!((press.alike, press.checked().as_str()), (Some((2, 2)), "2 copies alike"));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// Without a radio that can send, nothing is, and the screen says why. A recording that nothing reads the bits of can
 /// still be sent as it is.
 #[test]

@@ -510,6 +510,10 @@ impl Doc {
                 if let (Some(_), Some(f)) = (self.given(part), f) {
                     about += &format!("\nYou named it. KAT reads {}", f.button_label());
                 }
+                // Where nothing else says whether it came in whole.
+                if let Some(copies) = part.press.filter(|_| f.is_some_and(|f| f.check.is_none() && !kat_core::protocols::has_checksum(&f.protocol))).and_then(|i| crate::story::copies(self.rec.copies_alike(i))) {
+                    about += &format!("\n{copies}");
+                }
                 all.push(Chip { name, kind, press: part.press, is_release: f.is_some_and(|f| f.is_release()), about });
             }
             self.chips = Some(Rc::new(all));

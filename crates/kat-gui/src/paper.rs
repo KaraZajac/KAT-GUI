@@ -381,9 +381,12 @@ impl Order {
             // As it is laid out above; one that came in damaged as the decoder has it.
             let frame = rows.get(&i).cloned().or_else(|| self.parts[i].press.map(|p| hex(rec, p))).unwrap_or_default();
             let check = match f.and_then(|f| f.check) {
-                Some(true) => "holds",
-                Some(false) => "fails",
-                None => "",
+                Some(true) => "holds".to_string(),
+                Some(false) => "fails".to_string(),
+                None if f.is_some_and(|f| !kat_core::protocols::has_checksum(&f.protocol)) => {
+                    self.parts[i].press.and_then(|p| story::copies(rec.copies_alike(p))).unwrap_or_default().to_lowercase()
+                }
+                None => String::new(),
             };
             let counter = f.and_then(|f| f.counter()).unwrap_or_default();
             lines.push(vec![(i + 1).to_string(), seconds(self.parts[i].start_us as f64), esc(&self.name(i)), counter, frame, check.to_string()]);
@@ -500,11 +503,7 @@ pub fn remote(r: &Remote) -> String {
     body += &rows(&pressed);
     let mut lines: Vec<Vec<String>> = Vec::new();
     for (i, (at, p)) in order.iter().zip(&pressed).enumerate() {
-        let check = match p.check {
-            Some(true) => "holds",
-            Some(false) => "fails",
-            None => "",
-        };
+        let check = p.checked();
         let frame = (0..p.bits.div_ceil(8)).filter_map(|i| p.byte(i)).map(|(v, n)| library::byte(v, n, false)).collect::<Vec<_>>().join(" ");
         let counter = p.counter.map_or(String::new(), |c| format!("{c:04X}"));
         lines.push(vec![(i + 1).to_string(), esc(&p.button), counter, frame, check.to_string(), format!("{}, {}", esc(&r.sources[at.source].name), seconds(p.at_us as f64))]);
@@ -588,7 +587,7 @@ pub mod tests {
     /// Of a remote that is kept: what is known of it, its burst, its presses with what changes, and no file is needed for it.
     #[test]
     fn a_page_of_a_remote() {
-        let press = |n: usize, button: &str, counter: u16, frame: &str| library::Press { n, at_us: n as u64 * 1_000_000, button: button.into(), counter: Some(counter), check: Some(true), frame: frame.into(), bits: 16, as_sent: true };
+        let press = |n: usize, button: &str, counter: u16, frame: &str| library::Press { n, at_us: n as u64 * 1_000_000, button: button.into(), counter: Some(counter), check: Some(true), frame: frame.into(), bits: 16, as_sent: true, alike: None };
         let mut r = Remote { protocol: "Ford V0".into(), number: Some("1A2B".into()), name: "2016 Ford Escape".into(), note: "The <spare> key".into(), ..Remote::default() };
         r.sources.push(library::Source { id: "a".into(), name: "a.sub".into(), path: "/somewhere/a.sub".into(), presses: vec![press(0, "Lock", 1, "01AB"), press(1, "Remote start", 2, "02AB")] });
         r.how = library::How { frequency_hz: 314_980_000, signal: "On-off keying".into(), coding: "Manchester".into(), short_us: 250, long_us: 500, bits: 80, times: 4, burst: vec![250, -250, 500, -500, 250, -9_000] };

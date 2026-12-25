@@ -264,6 +264,13 @@ fn about(ui: &mut Ui, radio: &mut Radio, sight: &mut Sight, p: &Palette, into: O
         (s.state, s.samples, s.recording.clone(), clipped)
     };
     let before = radio.tuning.clone();
+    // While it hops: the frequency the press told about was heard on, to stay on it.
+    let stay = radio.hops().then(|| {
+        let s = radio.shared();
+        let rec = s.air.live.recording();
+        let at = sight.press(rec).and_then(|i| rec.presses.get(i)).map(|p| (p.start_us, p.end_us));
+        at.and_then(|(from, to)| heard_on(&s.air, from, to))
+    }).flatten();
     // The buttons keep their place at the bottom.
     let height = (ui.available_height() - 2.0 * 38.0 - 8.0 - 12.0).max(80.0);
     egui::ScrollArea::vertical().id_salt("receiver").max_height(height).auto_shrink([false, false]).show(ui, |ui| {
@@ -284,6 +291,13 @@ fn about(ui: &mut Ui, radio: &mut Radio, sight: &mut Sight, p: &Palette, into: O
             ui.add(egui::Label::new(RichText::new("Played as if a radio heard it.").color(p.subtext)).wrap());
         } else {
             frequency(ui, &mut radio.tuning, sight, p, hops);
+            if let Some(hz) = stay {
+                let button = Button::new(RichText::new(format!("Stay on {} MHz", mhz(hz))).font(bold(14.0))).fill(p.tint(p.mauve, 0.26)).stroke(Stroke::new(1.0, p.mauve));
+                let button = ui.add(button).on_hover_text("Stop hopping on the frequency this remote was heard on: to record it, or to hear all of its next presses");
+                if button.clicked() {
+                    (radio.tuning.frequency, radio.tuning.hop) = (hz, false);
+                }
+            }
             if ui.button("Set it for a car").on_hover_text("Find the car, see what its keys send on, and have the radio set for them").clicked() {
                 go = Some(Go::Cars);
             }
@@ -296,6 +310,7 @@ fn about(ui: &mut Ui, radio: &mut Radio, sight: &mut Sight, p: &Palette, into: O
         if can_hop {
             hopping(ui, &mut radio.tuning, sight, p, recording.is_some());
         }
+
         if waterfall {
             for (name, value) in [("Brightness", &mut sight.brightness), ("Contrast", &mut sight.contrast)] {
                 let mut percent = (*value * 100.0).round() as i32;
@@ -390,6 +405,14 @@ fn save_last(ui: &mut Ui, radio: &Radio, size: egui::Vec2, samples: bool, into: 
     if let (true, Some(into)) = (button.clicked(), into) {
         radio.save_last(into.clone());
     }
+}
+
+/// The frequency the radio was on from `from` to `to` on the time line (µs): where a press was heard while it hopped.
+fn heard_on(air: &Air, from: u64, to: u64) -> Option<u32> {
+    let rows = air.rows.as_ref()?;
+    let n = rows.first_after(from as f64);
+    let at = rows.kept().contains(&n).then(|| rows.row(n).0)?;
+    (at.start_us <= to && at.target_hz > 0).then_some(at.target_hz)
 }
 
 /// How long ago something was.

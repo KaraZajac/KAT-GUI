@@ -89,7 +89,35 @@ fn kind(protocol: &str) -> &'static str {
 }
 
 /// What kind of remote it is, and what KAT reads of it. `car`: which one it is of, where that is known.
-fn what(f: &Frame, own: &[&Frame], car: Option<&str>) -> String {
+/// Of a frame without a checksum, what its copies say: how many read alike. (`alike`: so many of so many,
+/// [`Recording::copies_alike`].)
+pub fn copies(alike: Option<(usize, usize)>) -> Option<String> {
+    Some(match alike? {
+        (1, 1) => "Read once".into(),
+        (same, of) if same == of => format!("{same} copies alike"),
+        (same, of) => format!("{same} of {of} copies alike"),
+    })
+}
+
+/// What says whether the presses of a remote whose frames have no checksum came in whole: copies that read alike.
+fn no_checksum(alike: &[Option<(usize, usize)>]) -> String {
+    let n = alike.len();
+    let twice = alike.iter().filter(|a| a.is_some_and(|(same, _)| same >= 2)).count();
+    let start = " It has no checksum that KAT knows";
+    match (n, twice) {
+        (1, 1) => format!("{start}, but it was read the same in {} copies, so it came in whole.", alike[0].map_or(0, |a| a.0)),
+        (1, _) => format!("{start}, and its frame was read once, so nothing says whether it came in whole."),
+        (_, t) if t == n => format!("{start}, but every press was read the same in two copies or more, so they came in whole."),
+        (_, 0) => format!("{start}, and each press was read once, so nothing says whether they came in whole."),
+        (_, t) => {
+            let once = n - t;
+            format!("{start}. {t} of the {n} presses were read the same in two copies or more, which says they came in whole; {once} {} read only once.", if once == 1 { "was" } else { "were" })
+        }
+    }
+}
+
+/// `alike`: of each of `own`, how many of its copies read alike ([`copies`]).
+fn what(f: &Frame, own: &[&Frame], alike: &[Option<(usize, usize)>], car: Option<&str>) -> String {
     let info = protocol_info(&f.protocol);
     let mut words = car.map_or_else(|| kind(&f.protocol).to_string(), |car| format!("The key of a {car}."));
     // Who uses the protocol, where its name does not say so.
@@ -104,7 +132,7 @@ fn what(f: &Frame, own: &[&Frame], car: Option<&str>) -> String {
     words += &if hidden { format!(" KAT reads {}. The button and the counter are encrypted, and take this remote's key.", list(&read)) } else if read.is_empty() { " KAT reads its frame, and does not know which bits are the number or the button.".to_string() } else { format!(" KAT reads {}.", list(&read)) };
     let (good, bad) = (own.iter().filter(|o| o.check == Some(true)).count(), own.iter().filter(|o| o.check == Some(false)).count());
     words += &match (good, bad) {
-        (0, 0) if !has_checksum(&f.protocol) => " It has no checksum that KAT knows, so nothing says whether a press came in whole.".to_string(),
+        (0, 0) if !has_checksum(&f.protocol) => no_checksum(alike),
         (0, 0) => String::new(),
         (1, 0) => " Its checksum is right.".to_string(),
         (n, 0) => format!(" The checksum is right in {}.", in_all(n)),
@@ -176,9 +204,10 @@ pub fn of_press(rec: &Recording, press: usize, car: Option<&str>, can: Option<&A
     // One that was only heard being let go tells for itself.
     let own = if own.is_empty() { vec![(press, f)] } else { own };
     let given: Vec<Option<String>> = own.iter().map(|(i, _)| given(*i)).collect();
+    let alike: Vec<Option<(usize, usize)>> = own.iter().map(|(i, _)| rec.copies_alike(*i)).collect();
     let own: Vec<&Frame> = own.into_iter().map(|(_, f)| f).collect();
     let code = code(&own);
-    let mut out = vec![("What it is", what(f, &own, car))];
+    let mut out = vec![("What it is", what(f, &own, &alike, car))];
     if f.is_release() {
         out.push(("This one", "Many remotes send something by themselves when a button is let go. This is it, and not a press of its own.".into()));
     }

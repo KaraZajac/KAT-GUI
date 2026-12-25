@@ -2,6 +2,25 @@
 
 All notable changes to KAT-GUI are documented here.
 
+## [Unreleased]
+
+### Added
+
+- **The copies of a press say whether it came in whole**, where its protocol has no checksum. Waveform, the summary in words,
+  the row of presses, Remotes and the reports say how many of a press's copies read alike: "None. 3 copies alike". A press read
+  once is said to be so, and nothing confirms it. A Subaru V2 key sends its copies in one burst without a pause; each of them is
+  read now, so that they can be compared (kat-core).
+- **Stay on … MHz**, on Live: while the radio hops, one click stops it on the frequency where the remote that is told about was
+  heard, so that it can be recorded there.
+- **Bits for Honda V6 and HondaV2&V3.** Waveform lays a Honda V6 frame's 64 bits on its pulses, and Bits reads its bursts in
+  their line code, Miller (delay modulation), one more among the codes to choose from. A HondaV2&V3 frame's bits are shown as
+  sent. Up to now no frame of either had bits on Waveform (kat-core).
+
+### Fixed
+
+- A Kia V0 press is no longer listed as a Peugeot remote's as well, which now and then it was: 6 of 400 made-up presses passed
+  PSA's four-bit checksum (kat-core).
+
 ## [2.1.0] - 2026-12-24
 
 The window is laid out anew, so that one thing leads to the next, and says in words what you are looking at.

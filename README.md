@@ -42,8 +42,9 @@ Ctrl+Tab to go to the next.
   under the other.
 - *Hop over frequencies* (not with a Flipper) listens on several frequencies in turn, the usual ones of remotes unless
   you name others. It stays on one while a signal is on the air, and for five seconds after a remote was read. The
-  spectrum then shows how far a signal is from the frequency the radio was on. Choosing one frequency ends it. IQ is not
-  recorded meanwhile, as a recording has one frequency.
+  spectrum then shows how far a signal is from the frequency the radio was on. Choosing one frequency ends it, and so does
+  *Stay on … MHz*, which appears once a remote was heard: on the frequency it was heard on. IQ is not recorded while it
+  hops, as a recording has one frequency.
 - *Clear* begins anew. What was cleared and not saved can be had back until you dismiss the line that says so. What was
   heard and not saved when you close KAT-GUI is offered again the next time, also after a crash.
 
@@ -91,6 +92,8 @@ the last half minute of its samples stays in memory (up to 128 MB for each radio
 - The *Fields* lane says what the bits are: the remote's number, the button, the counter and whatever else KAT knows of the
   protocol's frame, the fields you named in Bits, and the checksum, green where it holds and red where it fails. Of a
   signal no decoder reads it says what counts, changes or stays.
+- Where a protocol has no checksum, what says that a press came in whole is its copies: how many of them read alike is on
+  every screen that tells of the press.
 - **Which button was it?** Where KAT does not read the button, say it: one press at a time, or all of them as you wrote them down,
   "3 unlocks, 3 trunks, 1 lock". The names are on every screen and in the reports, and with them Bits finds which bits belong to the
   button. A click with the right button on a press names it as well, and copies its frame.

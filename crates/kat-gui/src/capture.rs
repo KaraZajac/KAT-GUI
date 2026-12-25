@@ -582,7 +582,8 @@ fn side(ui: &mut Ui, doc: &mut Doc, library: &Library, p: &Palette, go: &mut Opt
             if let Some(name) = library.name_of(&f.protocol, f.remote().as_deref(), doc.id()) {
                 ui.add(egui::Label::new(RichText::new(name).font(bold(16.0))).truncate());
             }
-            press_facts(ui, &f, car.as_deref(), p, go);
+            let alike = press.and_then(|i| doc.rec.copies_alike(i));
+            press_facts(ui, &f, alike, car.as_deref(), p, go);
         } else {
             let (title, words) = match (&part, subject) {
                 (Some(part), _) => (doc.name_of(part), None),
@@ -656,7 +657,8 @@ fn which_button(ui: &mut Ui, doc: &mut Doc, p: &Palette, part: &Part, go: &mut O
 }
 
 /// What a decoder reads in a press, a line each.
-fn press_facts(ui: &mut Ui, f: &kat_core::recording::Frame, car: Option<&str>, p: &Palette, go: &mut Option<Go>) {
+/// `alike`: how many of its copies read alike, of how many were read.
+fn press_facts(ui: &mut Ui, f: &kat_core::recording::Frame, alike: Option<(usize, usize)>, car: Option<&str>, p: &Palette, go: &mut Option<Go>) {
     egui::Grid::new("press").num_columns(2).spacing([14.0, 9.0]).min_row_height(22.0).show(ui, |ui| {
         let label = |ui: &mut Ui, text: &str, about: &str| ui.label(RichText::new(text).color(p.subtext)).on_hover_text(about);
         if let Some(remote) = f.remote() {
@@ -670,12 +672,16 @@ fn press_facts(ui: &mut Ui, f: &kat_core::recording::Frame, car: Option<&str>, p
             ui.end_row();
         }
         label(ui, "Check", "The checksum in the frame says whether every bit came in as it was sent");
-        ui.label(match f.check {
-            Some(true) => "Holds",
-            Some(false) => "Fails",
-            None if kat_core::protocols::has_checksum(&f.protocol) => "Not in this frame",
-            None => "This protocol has none",
-        });
+        match f.check {
+            Some(true) => drop(ui.label("Holds")),
+            Some(false) => drop(ui.label("Fails")),
+            None if kat_core::protocols::has_checksum(&f.protocol) => drop(ui.label("Not in this frame")),
+            None => {
+                let copies = story::copies(alike).map_or(String::new(), |c| format!(". {c}"));
+                let words = ui.add(egui::Label::new(format!("None{copies}")).wrap());
+                words.on_hover_text("This protocol has no checksum. Copies of a press that read the same say that it came in whole");
+            }
+        }
         ui.end_row();
         label(ui, "Protocol", "How its bits are sent, and what they mean. Click its name to read about it");
         if protocols::link(ui, p, &f.protocol) {

@@ -379,10 +379,10 @@ pub fn is_numbered(all: &[&crate::tx::Button]) -> bool {
 /// Where a press is from, in words.
 fn from(remote: &Remote, at: At) -> String {
     let (Some(s), Some(press)) = (remote.sources.get(at.source), remote.get(at)) else { return String::new() };
-    let check = match press.check {
-        Some(true) => "\nIts check holds",
-        Some(false) => "\nIts check fails",
-        None => "",
+    let check = match (press.check, press.checked()) {
+        (Some(_), c) => format!("\nIts check {c}"),
+        (None, c) if !c.is_empty() => format!("\nNo checksum: {c}"),
+        _ => String::new(),
     };
     format!("{} at {}{check}", s.name, seconds(press.at_us as f64))
 }

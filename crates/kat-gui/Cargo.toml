@@ -10,9 +10,9 @@ publish = false
 [dependencies]
 # KAT's signal core, shared with KAT and KAT Mobile: decoders, receive pipeline, file formats, analysis.
 # `gpu`: key recovery on the graphics card (Vulkan / Metal / DX12), as desktop KAT does; it falls back to the CPU.
-kat-core = { git = "https://github.com/KaraZajac/kat-core", tag = "v2.1.0", features = ["gpu"] }
+kat-core = { git = "https://github.com/KaraZajac/kat-core", tag = "v2.2.0", features = ["gpu"] }
 # KAT's radios, from the same repository and at the same version. `transmit`: the Edit screen sends.
-kat-radio = { git = "https://github.com/KaraZajac/kat-core", tag = "v2.1.0", default-features = false, features = ["transmit"] }
+kat-radio = { git = "https://github.com/KaraZajac/kat-core", tag = "v2.2.0", default-features = false, features = ["transmit"] }
 eframe = { version = "0.38", default-features = false, features = ["accesskit", "clipboard", "glow", "links", "wayland", "x11"] }
 # The system's own "open file" dialog.
 rfd = "0.18"

@@ -320,6 +320,7 @@ pub fn coding(name: &str) -> &str {
         "PPM" => "Gap length (PPM)",
         "NRZ" => "One level per bit (NRZ)",
         "Diff. Manchester" => "Differential Manchester",
+        "Miller" => "Miller (delay modulation)",
         "single width" => "None: pulses of one length",
         "other" | "Unknown" => "Not clear",
         other => other,

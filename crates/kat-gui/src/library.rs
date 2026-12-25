@@ -40,6 +40,21 @@ pub struct Press {
     /// They are the bits on the air: the decoder's own are others.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub as_sent: bool,
+    /// Of a frame without a checksum: how many of its copies read alike, of how many were read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alike: Option<(u16, u16)>,
+}
+
+impl Press {
+    /// Whether it came in whole, in a few words: by its checksum, or where it has none by its copies.
+    pub fn checked(&self) -> String {
+        match (self.check, self.alike) {
+            (Some(true), _) => "holds".into(),
+            (Some(false), _) => "fails".into(),
+            (None, Some((same, of))) => crate::story::copies(Some((usize::from(same), usize::from(of)))).unwrap_or_default().to_lowercase(),
+            (None, None) => String::new(),
+        }
+    }
 }
 
 impl Press {
@@ -331,6 +346,7 @@ pub fn remotes_in(rec: &Recording, id: &str, parts: &[Part]) -> Vec<Remote> {
                 frame: hex(&bits),
                 bits: bits.len(),
                 as_sent,
+                alike: (f.check.is_none() && !protocols::has_checksum(&f.protocol)).then(|| rec.copies_alike(n)).flatten().map(|(a, b)| (a.min(999) as u16, b.min(999) as u16)),
             })
         });
         let source = Source { id: id.to_string(), name: rec.name.clone(), path: rec.path.clone(), presses: heard.collect() };
@@ -737,7 +753,7 @@ mod tests {
     use super::*;
 
     fn press(n: usize, button: &str, counter: Option<u16>, frame: &str) -> Press {
-        Press { n, at_us: n as u64 * 1_000_000, button: button.into(), counter, check: Some(true), frame: frame.into(), bits: frame.len() * 4, as_sent: false }
+        Press { n, at_us: n as u64 * 1_000_000, button: button.into(), counter, check: Some(true), frame: frame.into(), bits: frame.len() * 4, as_sent: false, alike: None }
     }
 
     fn remote(id: &str, live: bool, presses: Vec<Press>) -> Remote {

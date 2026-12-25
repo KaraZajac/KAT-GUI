@@ -191,9 +191,10 @@ fn steps(ui: &mut Ui, doc: &Doc, b: &mut Bench, p: &Palette, changed: &mut bool)
         }),
         Box::new(move |ui, b, changed| {
             step(ui, p.mantle, "3. Line code", "", |ui| {
-                ui.spacing_mut().item_spacing.y = 1.0;
-                ui.spacing_mut().interact_size.y = 22.0;
-                ui.spacing_mut().button_padding.y = 2.0;
+                // Six codes and the box below them: as many as there is room for.
+                ui.spacing_mut().item_spacing.y = 0.0;
+                ui.spacing_mut().interact_size.y = 20.0;
+                ui.spacing_mut().button_padding.y = 1.0;
                 for code in Code::ALL {
                     let on = b.rules.code == code;
                     let button = Button::selectable(on, RichText::new(code_name(code)).font(theme::body(13.0))).fill(if on { p.surface0 } else { Color32::TRANSPARENT }).stroke(Stroke::NONE);
@@ -299,6 +300,7 @@ fn code_name(code: Code) -> &'static str {
         Code::PulseWidth => "A long pulse is 1",
         Code::GapLength => "A long gap is 1",
         Code::Levels => "One level per bit",
+        Code::Miller => "Miller",
     }
 }
 
@@ -309,6 +311,7 @@ fn code_words(code: Code) -> &'static str {
         Code::PulseWidth => "Pulse width code (PWM): each bit is a pulse, long or short",
         Code::GapLength => "Pulse distance code (PPM): the pulses are alike, the gap behind each tells the bit",
         Code::Levels => "On is 1 and off is 0 (NRZ)",
+        Code::Miller => "Delay modulation: the level changes in the middle of a 1, and between two 0s. Only the changes count",
     }
 }
 

@@ -6,9 +6,9 @@ const ALL: &[(&str, &str)] = &[
     // How a signal is made.
     ("Frequency", "Where in the band the remote sends"),
     ("Signal", "How the bits are put on the carrier. On-off keying switches it on and off; 2-FSK leaves it on and moves it between two tones"),
-    ("Coding", "How a bit is made of pulses. Manchester: the level changes in the middle of every bit. Pulse width: a long pulse or a short one. Gap length: the pulses are alike, and the gaps between them tell"),
-    ("Line code", "How a bit is made of pulses. Manchester: the level changes in the middle of every bit. Pulse width: a long pulse or a short one. Gap length: the pulses are alike, and the gaps between them tell"),
-    ("Clock", "The step in time that every pulse is a multiple of: half a bit in Manchester code, the short pulse in most others"),
+    ("Coding", "How a bit is made of pulses. Manchester: the level changes in the middle of every bit. Miller: it changes in the middle of a 1, and between two 0s. Pulse width: a long pulse or a short one. Gap length: the pulses are alike, and the gaps between them tell"),
+    ("Line code", "How a bit is made of pulses. Manchester: the level changes in the middle of every bit. Miller: it changes in the middle of a 1, and between two 0s. Pulse width: a long pulse or a short one. Gap length: the pulses are alike, and the gaps between them tell"),
+    ("Clock", "The step in time that every pulse is a multiple of: half a bit in Manchester and Miller code, the short pulse in most others"),
     ("Speed", "How many bits are sent in a second"),
     ("Short on", "How long the short pulses came in, with the carrier on. Receivers make them a little longer or shorter than they were sent"),
     ("Short off", "How long the short gaps came in. What the pulses are too long, the gaps are too short"),
