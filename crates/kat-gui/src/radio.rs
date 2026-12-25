@@ -4,6 +4,7 @@
 //! It sends only what the Edit screen hands it when its button is pressed ([`Radio::send_message`]).
 
 use crate::codes::Code;
+use crate::last::Last;
 use crate::playback::Playback;
 use crate::receiver::mhz;
 use crate::time::View;
@@ -445,6 +446,9 @@ pub struct Shared {
     pub recording: Option<RecordingStatus>,
     /// Recordings that are finished, to be opened.
     pub recorded: Vec<PathBuf>,
+    /// The samples that came in last, and whether they are being written into a file.
+    pub last: Last,
+    pub saving: bool,
     pub air: Air,
     /// What is being sent now, how long it takes (µs) and since when; and what was sent.
     pub sending: Option<(Arc<TxWatch>, u64, Instant)>,
@@ -467,6 +471,7 @@ enum Command {
     Tune(Tuning),
     Record(PathBuf),
     EndRecording,
+    SaveLast(PathBuf),
     Send(Choice, Message, Tuning, Arc<TxWatch>),
 }
 
@@ -526,6 +531,8 @@ impl Radio {
             samples: true,
             recording: None,
             recorded: Vec::new(),
+            last: Last::default(),
+            saving: false,
             air: Air::new(tuning.frequency),
             sending: None,
             sent: Vec::new(),
@@ -722,11 +729,18 @@ impl Radio {
         self.send(Command::EndRecording);
     }
 
+    /// Write the samples that came in last into the folder `into`, as a recording.
+    pub fn save_last(&self, into: PathBuf) {
+        self.shared().saving = true;
+        self.send(Command::SaveLast(into));
+    }
+
     /// Forget what was heard.
     pub fn clear(&self) {
         let mut s = self.shared();
         let sessions = std::mem::take(&mut s.air.sessions);
         s.air = Air { hops: s.air.hops, ..Air::new(self.tuning.frequency) };
+        s.last.clear();
         // The session that is running goes on from here.
         if let Some((id, _)) = sessions.last().filter(|_| s.state != State::Off) {
             s.air.sessions.push((*id, 0));
@@ -770,6 +784,7 @@ struct Run {
 fn control(inbox: &Receiver<Command>, shared: &Arc<Mutex<Shared>>, ctx: &Context, how: &How) {
     let speed = how.speed;
     let mut run: Option<Run> = None;
+    let mut writer: Option<JoinHandle<()>> = None;
     loop {
         // While a radio is on, the size of its recording and the time go on.
         let command = if run.is_some() { inbox.recv_timeout(Duration::from_millis(100)) } else { inbox.recv().map_err(|_| RecvTimeoutError::Disconnected) };
@@ -821,10 +836,14 @@ fn control(inbox: &Receiver<Command>, shared: &Arc<Mutex<Shared>>, ctx: &Context
                     recorded(done, shared);
                 }
             }
+            Ok(Command::SaveLast(into)) => writer = save_last(into, shared, ctx),
             Ok(Command::Send(choice, m, tuning, watch)) => transmit(&choice, &m, &tuning, &watch, run.as_mut(), shared, how),
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => {
                 end(run.take(), shared);
+                if let Some(w) = writer {
+                    let _ = w.join();
+                }
                 return;
             }
         }
@@ -1004,6 +1023,27 @@ fn recorded(done: Option<RecordingSummary>, shared: &Mutex<Shared>) {
     }
 }
 
+/// Write the samples that came in last, on a thread of its own: there can be 128 MB of them.
+fn save_last(into: PathBuf, shared: &Arc<Mutex<Shared>>, ctx: &Context) -> Option<JoinHandle<()>> {
+    let last = lock(shared).last.clone();
+    let (theirs, their_ctx) = (shared.clone(), ctx.clone());
+    let writer = std::thread::Builder::new().name("last samples".into()).spawn(move || {
+        let done = last.write(&into);
+        let mut s = lock(&theirs);
+        s.saving = false;
+        match done {
+            Ok(path) => s.recorded.push(path),
+            Err(e) => s.trouble.push(format!("The last seconds were not saved. {e}")),
+        }
+        drop(s);
+        their_ctx.request_repaint();
+    });
+    if writer.is_err() {
+        lock(shared).saving = false;
+    }
+    writer.ok()
+}
+
 /// Record into the folder `into`, under a name that says how the samples were taken.
 fn start_recording(r: &mut RadioDevice, into: PathBuf) -> anyhow::Result<()> {
     anyhow::ensure!(r.hop_state().is_none(), "The radio is hopping, and a recording has one frequency.");
@@ -1043,9 +1083,10 @@ impl Source {
     }
 }
 
-/// Turns the samples on their way in into rows of spectrum.
+/// Turns the samples on their way in into rows of spectrum, and holds on to the last of them.
 fn tap(shared: Arc<Mutex<Shared>>, ctx: Context) -> Tap {
     let mut spectrum: Option<(u32, usize, LiveSpectrum)> = None;
+    let mut spare: Option<Vec<u8>> = None;
     Box::new(move |s: &Samples| {
         if spectrum.as_ref().is_none_or(|x| x.0 != s.sample_rate) {
             // As fine as the time for a row allows: eight transforms fill one.
@@ -1055,7 +1096,13 @@ fn tap(shared: Arc<Mutex<Shared>>, ctx: Context) -> Tap {
         }
         let Some((_, bins, live)) = &mut spectrum else { return };
         let rows = live.push(s.bytes, s.format, s.at);
-        lock(&shared).air.add_rows(s, *bins, live.step(), rows);
+        let mut block = spare.take().unwrap_or_default();
+        block.clear();
+        block.extend_from_slice(s.bytes);
+        let mut to = lock(&shared);
+        to.air.add_rows(s, *bins, live.step(), rows);
+        spare = to.last.push(s, block);
+        drop(to);
         ctx.request_repaint();
     })
 }

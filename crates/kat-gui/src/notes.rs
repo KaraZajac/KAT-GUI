@@ -45,6 +45,9 @@ pub struct Notes {
     /// How signals were read by hand in Reverse, and the fields found in them.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub readings: Vec<Reading>,
+    /// Which button presses were, as the user says it, by when each begins (µs).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub buttons: Vec<(u64, String)>,
     /// An IQ recording's frequency and sample rate, where the user had to say them.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub iq: Option<IqSettings>,
@@ -61,7 +64,7 @@ fn file(dir: &Path, id: &str) -> PathBuf {
 
 impl Notes {
     pub fn is_empty(&self) -> bool {
-        self.text.trim().is_empty() && self.marks.is_empty() && self.readings.is_empty() && self.iq.is_none()
+        self.text.trim().is_empty() && self.marks.is_empty() && self.readings.is_empty() && self.buttons.is_empty() && self.iq.is_none()
     }
 
     /// The notes of recording `id`; none yet, or a file that cannot be read, is no notes.

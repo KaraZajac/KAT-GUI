@@ -38,7 +38,11 @@ pub fn show(ui: &mut Ui, radios: &mut Radios, p: &Palette, flavour: Flavour, int
         let passed = f64::from(ui.input(|i| i.stable_dt).min(0.2));
         let time = sight.time(&s.air, on, passed);
         let Some(rows) = s.air.rows.as_ref().filter(|r| r.count > 0 && s.samples) else {
-            let words = if s.samples { "Press Start to listen" } else { "A Flipper gives pulses, not a spectrum. Its presses are on the Live screen." };
+            let words = match (s.samples, s.found.as_ref().is_some_and(Vec::is_empty)) {
+                (false, _) => "A Flipper gives pulses, not a spectrum. Its presses are on Timeline.",
+                (_, true) => "No radio is plugged in",
+                _ => "Press Start to listen",
+            };
             ui.painter().text(ui.available_rect_before_wrap().center(), Align2::CENTER_CENTER, words, text(16.0), p.subtext);
             return;
         };
@@ -209,7 +213,7 @@ fn marks(ui: &Ui, painter: &egui::Painter, p: &Palette, sight: &mut Sight, rec: 
         }
         free = middle + size.y / 2.0;
         let chip = Rect::from_center_size(Pos2::new(rect.right() - 12.0 - size.x / 2.0, middle), size);
-        let click = ui.interact(chip, ui.scope_id().with(("heard", i)), Sense::click()).on_hover_text("Double-click to see it in Capture");
+        let click = ui.interact(chip, ui.scope_id().with(("heard", i)), Sense::click()).on_hover_text("Double-click to see its waveform");
         click.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Go to press {}: {}", i + 1, f.button_label())));
         let fill = if on { p.tint(p.mauve, 0.3) } else { p.mantle };
         painter.rect(chip, 8.0, fill, Stroke::new(1.0, if click.hovered() { p.mauve } else { line }), StrokeKind::Inside);

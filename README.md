@@ -4,7 +4,7 @@ The desktop interface of [KAT](https://github.com/KaraZajac/KAT), the Keyfob Ana
 capture, analyze and reverse engineer the signals of car keys, gate remotes and other sub-GHz transmitters.
 It works like a logic analyzer, with KAT's protocol decoders underneath.
 
-![The Capture screen: a car key's carrier, with its bits, bytes and frame lined up below, and the next press under it](docs/images/capture-mocha.png)
+![Waveform: a car key's carrier with its bits, bytes and frame lined up below, every press in a row above, and beside it what the recording is, in words](docs/images/waveform-mocha.png)
 
 It listens with a radio, opens saved recordings, changes a signal bit by bit, and sends it. **[Downloads](#install)** are
 there for Linux, Windows and macOS.
@@ -16,22 +16,38 @@ with a HackRF One on Windows. On macOS only its window has been seen so far: tel
 
 ## What works
 
-**Live** shows what a radio hears, as it comes.
+It begins with a page that leads on: listen to a remote, open a recording (the last ones are listed), or look around first with
+an example, the key of a car that never was. A click on *KAT*, at the top, comes back to it.
+
+![The start page: listen to a remote, open a recording, or look around first](docs/images/start-mocha.png)
+
+The first line of the window is what is open: the radio, each recording, and the three books *Cars*, *Remotes* and *Protocols*. The
+second line is how to look at it. A recording has five ways, from the whole of it to its bits: *Overview*, *Waveform*, *Timing*, *Bits*,
+and *Edit and send*. Beside them every press stands in a row, in the colour of its button. The one you choose there, or go to with
+the arrow keys, is what all five are about. What no decoder reads is among them, outlined in orange.
+
+Point at a term to read what it means. **F1** lists the keys: Ctrl+1 to 5 for the ways to look at a recording, Ctrl+O to open one,
+Ctrl+Tab to go to the next.
+
+### Live
+
+**Timeline** shows what a radio hears, as it comes.
 
 - The spectrum, its level, every burst, and the presses of each remote run along on one time line. The latest
   press is told about in large: its button, the remote's number, the counter.
 - Two of its bursts are drawn up close, to see how clean the signal is.
-- Double-click a press to look at it in Capture while the radio goes on listening, or press *Change and send* to
-  work on it right away.
+- Double-click a press to see its waveform while the radio goes on listening, press *Edit and send* to work on it right away, or
+  *Look at it all* for everything heard so far, as a recording.
 - *Add radio* lets up to four radios listen at the same time, each on a frequency of its own, their time lines one
   under the other.
 - *Hop over frequencies* (not with a Flipper) listens on several frequencies in turn, the usual ones of remotes unless
   you name others. It stays on one while a signal is on the air, and for five seconds after a remote was read. The
   spectrum then shows how far a signal is from the frequency the radio was on. Choosing one frequency ends it. IQ is not
   recorded meanwhile, as a recording has one frequency.
-- What was heard and not saved is offered again the next time, also after a crash.
+- *Clear* begins anew. What was cleared and not saved can be had back until you dismiss the line that says so. What was
+  heard and not saved when you close KAT-GUI is offered again the next time, also after a crash.
 
-![The Live screen: spectrum, level, bursts and presses running along, with two bursts up close](docs/images/live-mocha.png)
+![Timeline: spectrum, level, bursts and presses running along, with two bursts up close](docs/images/live-mocha.png)
 
 ![Two radios at once: a car key on 434.25 MHz above, another on 433.92 MHz below](docs/images/radios-mocha.png)
 
@@ -41,75 +57,90 @@ with a HackRF One on Windows. On macOS only its window has been seen so far: tel
   framed at its frequency.
 - Zoom into the band, point at a signal to read its frequency, double-click to tune there.
 
-![The Waterfall screen: the band's spectrum, with the presses of a car key framed below it](docs/images/waterfall-latte.png)
+![Waterfall: the band's spectrum, with the presses of a car key framed below it](docs/images/waterfall-latte.png)
 
-**Record IQ** on either screen keeps the raw samples in a file, in the folder `KAT` in your documents; it is
-opened when you stop. What was heard can also be saved as a Flipper `.sub`.
+**Record IQ** on either keeps the raw samples in a file, in the folder `KAT` in your documents; it is
+opened when you stop. **Save last 30 s** does the same for what was just heard, though nothing was recording: while a radio listens,
+the last half minute of its samples stays in memory (up to 128 MB for each radio). What was heard can also be saved as a Flipper
+`.sub`.
 
-**Capture** draws every pulse of a recording.
+### A recording
+
+**Overview** lays the whole recording out in time, and says in words what it is.
+
+- What kind of remote it is and what KAT reads of it, what its presses show together (the buttons, how the counter runs,
+  whether the code rolls), and what you can do with it.
+- An IQ recording shows its spectrum and level; point at the spectrum to read a frequency. Bursts that no
+  decoder read are outlined in orange.
+- Drag across a stretch to count its presses and bursts, and to measure the time between presses. The other views then look at
+  that stretch when you choose *Selected range* in the row of presses.
+- Double-click a press to see its waveform.
+- Go through the recording as it was sent, and pin notes to places in it.
+- **Create report** makes a page of all of it, with pictures, that any browser shows and prints: the whole recording, and of every
+  remote in it what it is, a burst with its bits and fields, and every press, bit under bit.
+
+![Overview: spectrum, level, bursts, presses and notes over time, and below them the recording in words](docs/images/overview-latte.png)
+
+**Waveform** draws every pulse.
 
 - Scroll to zoom from the whole recording down to one pulse, drag to move, double-click a burst to fill the
-  screen with it. Point at a pulse to read its width. The arrow keys go from press to press.
+  screen with it. Point at a pulse to read its width.
 - Bits, bytes and frames are lined up under the carrier, each bit at its place in time. They are the decoder's
-  own bits, or, where a protocol scrambles or turns them, the bits as they were sent (the lane says which). A
-  few protocols have no bits lane yet.
-- The *Fields* lane says what the bits are: the remote's number, the button and the counter where KAT's decoder
-  reads them, the fields you named in Reverse, and the checksum, green where it holds and red where it fails. Of a
+  own bits, or, where a protocol scrambles or turns them, the bits as they were sent (the lane says which). What was sent before
+  and after those the decoder reads is there too, in grey, and so are the bits of a signal nothing reads.
+- The *Fields* lane says what the bits are: the remote's number, the button, the counter and whatever else KAT knows of the
+  protocol's frame, the fields you named in Bits, and the checksum, green where it holds and red where it fails. Of a
   signal no decoder reads it says what counts, changes or stays.
-- The next press can be lined up below, with the bytes that changed marked.
+- **Which button was it?** Where KAT does not read the button, say it: one press at a time, or all of them as you wrote them down,
+  "3 unlocks, 3 trunks, 1 lock". The names are on every screen and in the reports, and with them Bits finds which bits belong to the
+  button. A click with the right button on a press names it as well, and copies its frame.
+- **Compare** lines another press up below, the bits that are different marked, and says what those are: "Counter, 1 later". It is
+  the next press, or any other you choose, of this recording or of another that is open. A click with the right button on a press
+  compares it too.
 - *Save press* makes a file of one press: a `.fob` of KAT with the car it is of, or a `.sub` for a Flipper Zero, with
   the pulses or with the frame alone.
 
-**Session** lays the whole recording out in time.
-
-- An IQ recording shows its spectrum and level; point at the spectrum to read a frequency. Bursts that no
-  decoder read are outlined in orange.
-- Drag across a stretch to count its presses and bursts, and to measure the time between presses.
-- Double-click a press to see it in Capture.
-- Play the recording, and pin notes to places in it.
-
-![The Session screen: spectrum, level, bursts, presses and notes over time](docs/images/session-latte.png)
-
-**Analysis** measures one press, or a signal that no decoder reads.
+**Timing** measures one press, or a signal that no decoder reads.
 
 - How long its pulses are, how far each change is off the clock, its line code and speed, and what the receiver did
   to the pulses.
 - Its bursts, one by one, and the protocols that send pulses of that length.
-- *Create report* writes everything it measured to a text file.
+- *Save the measurements* writes everything it measured to a text file.
 
-![The Analysis screen: pulse widths, edges against the clock, bursts, and protocols with this timing](docs/images/analysis-mocha.png)
+![Timing: pulse widths, edges against the clock, bursts, and protocols with this timing](docs/images/timing-mocha.png)
 
-**Reverse** takes an unknown signal apart, bit by bit.
+**Bits** takes an unknown signal apart, bit by bit.
 
 - Cut it into bursts, then set the clock, the line code and where the bits begin, or let KAT-GUI find all of that.
   Every burst is drawn bit under bit; what makes no sense is red. Where a decoder of KAT has read a frame, the bursts
   are lined up by it.
 - KAT-GUI tells which bits stay the same, which count, which belong to the button, and which change without a
-  pattern. Drag across bits to read their value in every press, and give them a name.
+  pattern. Of a signal no decoder reads, say first which buttons were pressed. Drag across bits to read their value in every
+  press, and give them a name.
 - It looks for the checksum by itself: CRCs of any polynomial, sums, and XORed bytes, wherever in the frame they
   stand. It takes four different presses or more.
 - *Export bits* writes them to a CSV file.
 
-![The Reverse screen: a car key's presses bit under bit, with the bits that tell the button picked](docs/images/reverse-latte.png)
+![Bits: a car key's presses bit under bit, with its counter, its number, the button and the checksum named above them](docs/images/bits-latte.png)
 
-**Edit** changes a press and sends it.
+**Edit and send** changes a press, and sends it or the next code of its remote.
 
-- The frame is shown in hex and in bits. Click a bit to turn it over, or a digit and type; copy, paste, undo and redo
-  work as anywhere. The value of any field can be typed or counted up and down.
+- The frame is shown in hex and in bits, and which of them KAT's decoder reads. Click a bit to turn it over, or a digit and type;
+  copy, paste, undo and redo work as anywhere. The value of any field can be typed or counted up and down.
 - The checksum follows every change. If KAT-GUI has not found one, set it by hand: it counts at once in how many of
-  your presses it holds.
+  your presses it holds. Where KAT's decoder checks the frame by a rule of its own, that is said.
 - The wake-up, the pauses and the marks of the recording stay, every copy of the frame gets the change, and each pulse
   gets the length it was meant to have. What goes out is drawn under what was recorded.
-- KAT's decoders read what is to be sent, and say what a receiver would make of it.
-- Send it with a HackRF One or a Flipper Zero, on-off keyed or as 2-FSK, as often as you like, or save it as a
-  `.sub`. A signal whose bits are not known can be sent as it was recorded.
-- **This remote**: for a remote whose codes KAT can build, *Send next code* sends the one that comes after its newest: after
+- There are two things to send, each on a card of its own; whatever puts something on the air has the sign of a transmitter.
+- **A new code**: for a remote whose codes KAT can build, *Send next code* sends the one that comes after its newest: after
   the last press that was recorded of it, whichever press is on screen, or after the last code sent from here. KAT-GUI
-  remembers that one, also when it is closed: a receiver takes a rolling code only once. The panel says which it goes
-  on from, and lets you choose another.
-- The buttons send a car's Lock, Unlock, Trunk or Panic, or a gate or Fiat-style remote's own. The encoders are those of KAT and
-  KAT Mobile; what they make is read again before it is sent. A remote KAT can only replay (its key unknown), or a
-  decode-only protocol, says so, and its press still goes out as recorded.
+  remembers that one, also when it is closed: a receiver takes a rolling code only once. The card says which it goes
+  on from, and lets you choose another. The buttons below it send a car's Lock, Unlock, Trunk or Panic, or a gate or Fiat-style
+  remote's own. The encoders are those of KAT and KAT Mobile; what they make is read again before it is sent.
+- **This frame**: the very frame on the left, as you changed it or as it was recorded. KAT's decoders read what is to be sent,
+  and say what a receiver would make of it, and whether a later code has been recorded already. A signal whose bits are not known
+  can be sent as it was recorded.
+- Send with a HackRF One or a Flipper Zero, on-off keyed or as 2-FSK, as often as you like, or save it as a `.sub`.
 - A key that was saved without its signal (a Flipper key file, or such a `.fob`) can be sent in the same way.
 - **Recover key**: a remote whose key KAT does not have — a Fiat V1, Renault V1 or Fiat V2 (HiTag2), a KeeLoq remote with
   no manufacturer key, a Jaguar Land Rover fob or a FAAC SLH gate remote — shows *Recover key* in place of its codes. From
@@ -118,18 +149,31 @@ opened when you stop. What was heard can also be saved as a Flipper `.sub`.
   be stopped. The key itself is never shown.
 
 Send only to what is yours, or what you may test, and mind what may be sent where you live. Nothing is sent unless
-you press a send button on this screen.
+you press a send button here.
 
-![The Edit screen: a frame in hex and bits with a digit changed, its CRC worked out again, and the panel that sends it](docs/images/edit-mocha.png)
+![Edit and send: a frame in hex and bits with a digit changed, its CRC worked out again, and the cards that send a new code or this frame](docs/images/edit-mocha.png)
+
+### Cars, remotes and protocols
+
+**Cars** tells what the keys of a car send on, and sets the radio for them.
+
+- Type a car as you would say it, "2016 Ford Escape", or choose its make. Its keys are listed by their years: the frequency, whether
+  KAT reads them and with which protocol. *Listen* sets the radio, to go over two frequencies in turn where a key uses both.
+- That is known of the keys of some 230 models sold in North America, from the filings at the US FCC and parts catalogues. Of the
+  others, and of cars sold elsewhere, it says what most of them send on.
+- KAT's protocols for the make, the remotes of it you have, and the weaknesses that were published of the car are there too.
+
+![Cars: what the keys of a Honda Civic send on, year by year, and whether KAT reads them](docs/images/cars-mocha.png)
 
 **Remotes** lists the remotes in the recordings you open, and those the radio hears.
 
 - Every press of a remote by button and counter, from all its recordings, with the frames lined up and the bytes that
   changed marked. What many remotes send when a button is let go is listed too, as *Release*.
 - Give a remote a name or a note, or press *Keep*, and it stays in the list with its presses when its recordings are
-  closed. Live and Capture call it by its name from then on, and it grows with every recording of it that you open.
+  closed. Every screen calls it by its name from then on, and it grows with every recording of it that you open.
 - Say which car it is of, and the weaknesses that were published of that car (CVE) are listed.
 - *Import recordings* reads files or a whole folder and keeps every remote in them.
+- *Create report* makes a page with pictures of what is known of a remote.
 - *New remote* makes one that never existed, for a gate, a garage door or a barrier of yours: about 90 types, the ones in the
   Flipper firmwares' "Add Manually". It gets a number of its own, is saved as a Flipper key file, and is taught to the
   receiver like any other remote.
@@ -143,8 +187,9 @@ when the recording is opened — so its button and counter show, as in KAT. The 
 
 - Where its remotes send, how, with what kind of code, which buttons they have, whether KAT checks a checksum, and
   the remotes you have that use it.
-- Search by name, make or kind of code, or click a protocol's name on another screen. *Read more* opens its page in
-  [KAT's documentation](https://kat.karazajac.io).
+- What stands where in its frame, drawn, for the 75 protocols KAT has that of.
+- *In full* is the whole page of [KAT's documentation](https://kat.karazajac.io) on it, here in the window and without a network.
+- Search by name, make or kind of code, or click a protocol's name on another screen.
 
 ![The Protocols screen: how a car key's protocol sends, its buttons, and published weaknesses](docs/images/protocols-latte.png)
 
@@ -152,8 +197,8 @@ when the recording is opened — so its button and counter show, as in KAT. The 
 of yours it reads the remotes that need it. It shows how many keys are in each file, what they are called and which
 lines cannot be read, never the keys themselves, and it can add one.
 
-A recording is never changed. Your notes, the remotes you keep and the last code sent of each are in KAT-GUI's own folder on
-your computer:
+A recording is never changed. Your notes, the remotes you keep, the last code sent of each and the list of the recordings you opened last are in KAT-GUI's
+own folder on your computer:
 `~/.local/share/kat-gui` on Linux, `%APPDATA%\kat-gui` on Windows, `~/Library/Application Support/kat-gui` on macOS.
 Notes are filed under the recording's checksum, so they are found again when the file is moved or renamed.
 
@@ -166,7 +211,7 @@ Colours are Catppuccin Mocha or Latte; the half-filled disc in the bar changes t
 | HackRF One | Spectrum, presses and IQ recordings, 2 MHz of the band at a time | Yes |
 | RTL-SDR | The same | No |
 | A radio that [SoapySDR](https://github.com/pothosware/SoapySDR) drives, such as an Airspy or a LimeSDR | The same, with SoapySDR and the radio's module installed | No |
-| Flipper Zero on USB | Bursts and presses on the Live screen; it gives no raw samples, so there is no spectrum | Yes, also with an external CC1101 |
+| Flipper Zero on USB | Bursts and presses on Timeline; it gives no raw samples, so there is no spectrum | Yes, also with an external CC1101 |
 
 A radio cannot hear while it sends: listening stops for that moment and goes on by itself.
 

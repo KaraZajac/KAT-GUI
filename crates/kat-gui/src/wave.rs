@@ -10,13 +10,13 @@ const DENSE: f32 = 0.8;
 
 /// The line to draw and the stretches too dense for one, as x positions.
 #[derive(Debug, Default, PartialEq)]
-struct Trace {
+pub struct Trace {
     /// (x, on) at every change of level, from the left edge on.
-    steps: Vec<(f32, bool)>,
-    blocks: Vec<(f32, f32)>,
+    pub steps: Vec<(f32, bool)>,
+    pub blocks: Vec<(f32, f32)>,
 }
 
-fn trace(pulses: &[LevelDuration], starts: &[u64], view: &View, rect: Rect) -> Trace {
+pub fn trace(pulses: &[LevelDuration], starts: &[u64], view: &View, rect: Rect) -> Trace {
     let mut out = Trace::default();
     // While a radio listens, the time on screen can begin before the recording, and after its last pulse.
     let mut last = view.x(0.0, rect).max(rect.left());

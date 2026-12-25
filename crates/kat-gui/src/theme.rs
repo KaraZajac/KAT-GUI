@@ -269,6 +269,53 @@ pub fn halves(painter: &egui::Painter, r: egui::Rect, color: Color32) {
     painter.add(egui::Shape::convex_polygon(edge.collect(), color, Stroke::NONE));
 }
 
+/// A transmitter: a dot, and waves on either side of it.
+fn waves(painter: &egui::Painter, at: egui::Pos2, color: Color32) {
+    painter.circle_filled(at, 1.9, color);
+    for side in [-1.0, 1.0] {
+        for radius in [4.4, 7.4] {
+            let arc = (-6..=6).map(|i| at + radius * egui::vec2(side * (i as f32 * 0.12).cos(), (i as f32 * 0.12).sin()));
+            painter.add(egui::Shape::line(arc.collect(), Stroke::new(1.4, color)));
+        }
+    }
+}
+
+/// A button that puts something on the air, and looks like it. The one that matters most is `filled`; `wide`: it takes
+/// all the room there is.
+pub fn transmit(ui: &mut Ui, p: &Palette, text: &str, filled: bool, on: bool, wide: bool) -> Response {
+    const MARK: f32 = 16.0;
+    let ink = if filled { p.on_accent } else { p.text };
+    // (A widget, so that a row of them is broken where it is full.)
+    ui.add_enabled(on, |ui: &mut Ui| {
+        let words = ui.painter().layout_no_wrap(text.to_string(), bold(if filled { 15.0 } else { 14.0 }), ink);
+        let own = MARK + 8.0 + words.size().x;
+        let size = egui::vec2(if wide { ui.available_width() } else { own + 22.0 }, if filled { 42.0 } else { 32.0 });
+        let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), text));
+        let fill = match (filled, response.is_pointer_button_down_on(), response.hovered()) {
+            (true, false, false) => p.peach,
+            (true, ..) => mix(p.peach, p.text, 0.88),
+            (false, true, _) => p.tint(p.peach, 0.4),
+            (false, _, true) => p.tint(p.peach, 0.22),
+            _ => p.base,
+        };
+        ui.painter().rect(rect, 8.0, fill, if filled { Stroke::NONE } else { Stroke::new(1.0, p.peach) }, egui::StrokeKind::Inside);
+        let left = rect.center().x - own / 2.0;
+        waves(ui.painter(), egui::pos2(left + MARK / 2.0, rect.center().y), ink);
+        let at = egui::pos2(left + MARK + 8.0, rect.center().y - words.size().y / 2.0);
+        ui.painter().galley(at, words, ink);
+        response.on_hover_cursor(egui::CursorIcon::PointingHand)
+    })
+}
+
+/// The colour of a button of a remote, the same on every screen: the usual ones have one of their own, the others take
+/// turns by their place `k` among the names.
+pub fn of_button(p: &Palette, name: &str, k: usize) -> Color32 {
+    let name = name.to_lowercase();
+    let own = [("start", p.teal), ("unlock", p.green), ("open", p.green), ("lock", p.blue), ("close", p.blue), ("trunk", p.yellow), ("boot", p.yellow), ("tailgate", p.yellow), ("panic", p.red)];
+    own.into_iter().find(|(word, _)| name.contains(word)).map_or([p.mauve, p.peach, p.teal, p.yellow][k % 4], |(_, c)| c)
+}
+
 /// Something the user should know about what they see.
 pub fn warning(ui: &mut Ui, p: &Palette, text: &str) {
     egui::Frame::new().fill(p.tint(p.yellow, 0.22)).corner_radius(10.0).inner_margin(11.0).show(ui, |ui| {
@@ -379,7 +426,7 @@ pub fn table(ui: &mut Ui, p: &Palette, id: &str, columns: &[(&str, f32)], rows: 
 pub fn facts(ui: &mut Ui, p: &Palette, id: &str, rows: &[(&str, String)]) {
     egui::Grid::new(id).num_columns(2).spacing([14.0, 9.0]).min_row_height(18.0).show(ui, |ui| {
         for (label, value) in rows {
-            ui.label(RichText::new(*label).color(p.subtext));
+            crate::words::explain(ui.label(RichText::new(*label).color(p.subtext)), label);
             let figures = value.contains(|c: char| c.is_ascii_digit()) || value.len() < 2;
             ui.add(egui::Label::new(RichText::new(value).font(if figures { mono(13.0) } else { body(14.0) })).wrap());
             ui.end_row();

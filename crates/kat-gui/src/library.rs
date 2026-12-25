@@ -270,53 +270,6 @@ impl Remote {
         std::fs::write(&part, serde_json::to_vec(self)?)?;
         std::fs::rename(&part, &path)
     }
-
-    /// Everything known of it as text.
-    pub fn report(&self) -> String {
-        let title = self.title();
-        let mut out = format!("{title}\n{}\n\n", "=".repeat(title.chars().count().min(100)));
-        let mut line = |name: &str, value: String| {
-            if !value.is_empty() {
-                out += &format!("{name:<11}{value}\n");
-            }
-        };
-        let h = &self.how;
-        line("Protocol", self.protocol.clone());
-        line("Remote", self.number.clone().unwrap_or_default());
-        line("Car", [self.car.title(), self.car.region.trim().to_string()].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(", "));
-        line("Frequency", format!("{:.3} MHz", f64::from(h.frequency_hz) / 1e6));
-        line("Signal", h.signal.clone());
-        line("Coding", h.coding.clone());
-        line("Pulses", pulses(h));
-        line("Frame", frame(h));
-        let order = self.order();
-        let pressed: Vec<&Press> = order.iter().filter_map(|at| self.get(*at)).collect();
-        let wide = |of: &dyn Fn(&Press) -> usize, least: usize| pressed.iter().map(|p| of(p)).max().unwrap_or(0).max(least) + 2;
-        let button = wide(&|p| p.button.chars().count(), 6);
-        let spaced = |p: &Press| (0..p.bits.div_ceil(8)).filter_map(|i| p.byte(i)).map(|(v, n)| byte(v, n, false)).collect::<Vec<_>>().join(" ");
-        let framed = wide(&|p| spaced(p).len(), 5);
-        out += &format!("\n{:<7}{:<button$}{:<9}{:<framed$}{:<7}Recording, time\n", "Press", "Button", "Counter", "Frame", "Check");
-        for (i, (at, p)) in order.iter().zip(&pressed).enumerate() {
-            let check = match p.check {
-                Some(true) => "holds",
-                Some(false) => "fails",
-                None => "-",
-            };
-            let row = format!("{:<7}{:<button$}{:<9}{:<framed$}{check:<7}{}, {}", i + 1, p.button, counter(p.counter), spaced(p), self.sources[at.source].name, crate::time::seconds(p.at_us as f64));
-            out += row.trim_end();
-            out.push('\n');
-        }
-        if pressed.iter().any(|p| p.as_sent) {
-            out += "\nThe bits are written as they were sent: this protocol's decoder turns them into others.\n";
-        }
-        for v in self.car.weaknesses().unwrap_or_default() {
-            out += &format!("\n{}\n{}\n{}\n", v.cve, v.description, v.url);
-        }
-        if !self.note.trim().is_empty() {
-            out += &format!("\nNotes\n{}\n", self.note.trim());
-        }
-        out
-    }
 }
 
 pub fn counter(c: Option<u16>) -> String {
@@ -903,21 +856,8 @@ mod tests {
         let mut fob = remote("b", false, vec![press(0, "Lock", Some(2), "02")]);
         (fob.car, fob.note) = (civic.clone(), "From a file".into());
         assert!(r.add(&fob) && r.car == civic && r.note == "From a file" && r.has("civic"));
-        assert!(r.report().contains("Car        2018 honda Civic, NA") && r.report().contains("https://nvd.nist.gov/vuln/detail/CVE-2022-27254"));
         r.car.year = "2019".into();
         r.add(&fob);
         assert_eq!(r.car.year, "2019");
-    }
-
-    #[test]
-    fn a_report_says_it_all() {
-        let mut r = remote("a", false, vec![press(0, "Lock", Some(1), "01AB"), press(1, "Remote start", Some(2), "02AB")]);
-        r.name = "2016 Ford Escape".into();
-        r.note = "The spare key".into();
-        r.how = How { frequency_hz: 314_980_000, signal: "On-off keying".into(), coding: "Manchester".into(), short_us: 250, long_us: 500, bits: 80, times: 4, burst: vec![] };
-        let text = r.report();
-        for part in ["2016 Ford Escape\n====", "314.980 MHz", "250 / 500 µs", "80 bits, 4 times a press", "2      Remote start  0002     02 AB  holds  a.sub, 1.00 s", "Notes\nThe spare key"] {
-            assert!(text.contains(part), "{part:?} is missing in\n{text}");
-        }
     }
 }

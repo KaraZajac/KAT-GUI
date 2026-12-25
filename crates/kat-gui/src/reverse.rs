@@ -1,10 +1,11 @@
-//! The Reverse screen: from pulses to bits to fields. Every step can be set by hand, and every burst of the signal
-//! shows at once whether it was right.
+//! Bits: from pulses to bits to fields. Every step can be set by hand, and every burst of the signal shows at once whether it
+//! was right.
 
 use crate::bench::{Bench, Field, Is, Topic};
 use crate::capture;
 use crate::doc::Doc;
 use crate::lanes;
+use crate::layout::Kind as Laid;
 use crate::theme::{self, bold, mono, mono_bold, table, wide, Flavour, Palette};
 use eframe::egui::{self, Align2, Button, CentralPanel, Color32, ColorImage, ComboBox, CursorIcon, DragValue, Margin, Panel, Pos2, Rect, RichText, ScrollArea, Sense, Slider, Stroke, StrokeKind, TextureHandle, TextureOptions, Ui};
 use kat_core::analysis::reverse::{Before, Code, LineUp};
@@ -22,9 +23,7 @@ const ROW: std::ops::RangeInclusive<f32> = 5.0..=20.0;
 /// What a button of the screen leads to.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Go {
-    Analysis,
-    Edit,
-    /// The place in the recording (µs) to be seen in Capture.
+    /// The place in the recording (µs) to be seen in Waveform.
     Waveform(u64),
     /// The bits, as a file.
     Export(String),
@@ -58,7 +57,7 @@ pub fn show(ui: &mut Ui, doc: &mut Doc, p: &Palette, flavour: Flavour, picture: 
         }
         egui::Frame::new().inner_margin(Margin { left: 16, right: 16, top: 12, bottom: 16 }).show(ui, |ui| {
             ui.spacing_mut().item_spacing = egui::vec2(10.0, 12.0);
-            kinds(ui, doc, p, topic, "From pulses to fields");
+            kinds(ui, doc, p, topic);
             let Some(b) = &mut bench else {
                 let words = if working { "Reading the bursts" } else { "There are no pulses in this stretch." };
                 ui.painter().text(ui.available_rect_before_wrap().center(), Align2::CENTER_CENTER, words, theme::body(16.0), p.subtext);
@@ -81,12 +80,14 @@ pub fn show(ui: &mut Ui, doc: &mut Doc, p: &Palette, flavour: Flavour, picture: 
     go
 }
 
-/// The title, and a button for each kind of signal in the recording.
-pub fn kinds(ui: &mut Ui, doc: &mut Doc, p: &Palette, topic: Option<Topic>, title: &str) {
+/// A button for each kind of signal in the recording, where there are several: the presses of one are looked at together.
+pub fn kinds(ui: &mut Ui, doc: &mut Doc, p: &Palette, topic: Option<Topic>) {
     let (Some(kinds), Some(parts)) = (doc.kinds(ui.ctx()), doc.parts(ui.ctx())) else { return };
+    if kinds.len() < 2 {
+        return;
+    }
     ui.horizontal(|ui| {
-        ui.label(RichText::new(title).font(bold(16.0)));
-        ui.add_space(8.0);
+        ui.label(RichText::new("Presses of").color(p.subtext));
         ScrollArea::horizontal().id_salt("kinds").show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
@@ -102,15 +103,6 @@ pub fn kinds(ui: &mut Ui, doc: &mut Doc, p: &Palette, topic: Option<Topic>, titl
                     let count = format!("{about}, {} time{}", of.len(), if of.len() == 1 { "" } else { "s" });
                     if ui.add(button).on_hover_text(count).clicked() && !on {
                         chosen = Some(first.clone());
-                    }
-                }
-                let whole = doc.range.0 <= 0.0 && doc.range.1 >= doc.total();
-                if !whole || kinds.is_empty() {
-                    let on = matches!(topic, Some(Topic::Stretch(..)));
-                    let words = if whole { "Whole recording" } else { "Selected range" };
-                    let button = Button::new(RichText::new(words).font(theme::body(13.0))).fill(if on { p.tint(p.teal, 0.26) } else { p.base }).stroke(Stroke::new(1.0, if on { p.teal } else { p.surface1 }));
-                    if ui.add(button).on_hover_text("Drag across the lanes in Session to select another").clicked() {
-                        doc.stretch = true;
                     }
                 }
                 if let Some(part) = chosen {
@@ -261,10 +253,13 @@ fn steps(ui: &mut Ui, doc: &Doc, b: &mut Bench, p: &Palette, changed: &mut bool)
         Box::new(move |ui, b, changed| {
             let share = b.fit.bad as f64 / b.fit.bits.max(1) as f64;
             let unlike = b.table.rows.iter().filter(|r| r.bits.is_empty()).count();
+            // Nothing but the last pulse of each: many remotes end a frame with one that is no bit.
+            let ends = b.table.rows.iter().all(|r| r.bits.iter().rev().skip(1).all(Option::is_some));
             let (color, verdict) = match (b.fit.is_good(), share) {
                 (_, s) if b.fit.bits == 0 || s > 0.15 => (p.red, "Something is off: try another setting."),
                 (true, _) if unlike > 0 => (p.green, "These settings fit. Bursts drawn in red are unlike the others."),
                 (true, 0.0) => (p.green, "These settings fit the signal."),
+                (true, _) if ends => (p.green, "These settings fit. The last pulse of a burst is its end, and no bit."),
                 (true, _) => (p.green, "These settings fit. The rest is damaged."),
                 _ => (p.yellow, "Nearly right, or many are damaged."),
             };
@@ -412,6 +407,13 @@ pub fn colored(b: &Bench, p: &Palette) -> Vec<(Field, Option<Color32>)> {
         Is::Named(i) => Some(field_color(p, i)),
         Is::Check(_) => Some(p.green),
         Is::Number(which) => Some([p.blue, p.yellow, p.teal][which]),
+        Is::Laid(i) => match b.laid[i].kind {
+            Laid::Serial => Some(p.blue),
+            Laid::Button => Some(p.yellow),
+            Laid::Counter => Some(p.teal),
+            Laid::Check => Some(p.green),
+            Laid::Code | Laid::Fixed => None,
+        },
         Is::Plain(_) => None,
     };
     b.shown().into_iter().map(|f| (f.clone(), color(&f))).collect()
@@ -422,7 +424,8 @@ fn field_row(ui: &mut Ui, b: &mut Bench, p: &Palette, across: Rect, x: &dyn Fn(u
     let place = |a: usize, z: usize| Rect::from_min_max(Pos2::new(x(a), across.top() + 1.0), Pos2::new((x(z + 1) - 1.5).max(x(a) + 1.0), across.bottom() - 6.0));
     let mut pick = None;
     for (f, color) in colored(b, p) {
-        pick = field_button(ui, p, place(f.first, f.last), &f.name, color).then_some((f.first, f.last)).or(pick);
+        let about = b.does((f.first, f.last)).unwrap_or_default();
+        pick = field_button(ui, p, place(f.first, f.last), &f.name, &about, color).then_some((f.first, f.last)).or(pick);
     }
     if pick.is_some() {
         b.picked = pick;
@@ -430,8 +433,8 @@ fn field_row(ui: &mut Ui, b: &mut Bench, p: &Palette, across: Rect, x: &dyn Fn(u
     }
 }
 
-fn field_button(ui: &Ui, p: &Palette, rect: Rect, name: &str, color: Option<Color32>) -> bool {
-    let response = ui.interact(rect, ui.scope_id().with(("field", rect.left() as i32, color.is_some())), Sense::click()).on_hover_text(name);
+fn field_button(ui: &Ui, p: &Palette, rect: Rect, name: &str, about: &str, color: Option<Color32>) -> bool {
+    let response = ui.interact(rect, ui.scope_id().with(("field", rect.left() as i32, color.is_some())), Sense::click()).on_hover_text(format!("{name}\n{about}"));
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Field {name}")));
     let painter = ui.painter_at(rect);
     let (fill, line) = match color {
@@ -592,14 +595,8 @@ fn looks_like(ui: &mut Ui, doc: &Doc, b: &Bench, p: &Palette, go: &mut Option<Go
     ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
         ui.spacing_mut().item_spacing.y = 10.0;
         ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), 38.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
-            let half = egui::vec2((ui.available_width() - 8.0) / 2.0, 38.0);
-            ui.spacing_mut().item_spacing.x = 8.0;
-            if ui.add_sized(half, Button::new("Export bits")).on_hover_text("Every burst's bits and named fields, as a table for a spreadsheet").clicked() {
+            if ui.add_sized(egui::vec2(ui.available_width(), 38.0), Button::new("Export bits")).on_hover_text("Every burst's bits and named fields, as a table for a spreadsheet").clicked() {
                 *go = Some(Go::Export(b.as_csv(&doc.rec)));
-            }
-            let edit = Button::new(RichText::new("Change, send").font(bold(14.0)).color(p.on_accent)).fill(p.mauve).stroke(Stroke::NONE);
-            if ui.add_sized(half, edit).on_hover_text("Change the bits of a press, and send it").clicked() {
-                *go = Some(Go::Edit);
             }
         });
         let (color, words) = match &b.protocol {
@@ -609,13 +606,11 @@ fn looks_like(ui: &mut Ui, doc: &Doc, b: &Bench, p: &Palette, go: &mut Option<Go
         };
         // As tall as its words need.
         let room = ui.available_width() - 24.0;
-        let tall = ui.painter().layout(words.clone(), theme::body(14.0), p.text, room).size().y + 10.0 + 34.0;
+        let tall = ui.painter().layout(words.clone(), theme::body(14.0), p.text, room).size().y;
         egui::Frame::new().fill(p.tint(color, 0.2)).corner_radius(10.0).inner_margin(12.0).show(ui, |ui| {
             ui.allocate_ui_with_layout(egui::vec2(room, tall), egui::Layout::top_down(egui::Align::Min), |ui| {
+                ui.set_width(room);
                 ui.add(egui::Label::new(words).wrap());
-                if wide(ui, true, Button::new(RichText::new("Open in Analysis").font(bold(14.0))), 34.0).clicked() {
-                    *go = Some(Go::Analysis);
-                }
             });
         });
     });

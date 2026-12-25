@@ -51,6 +51,8 @@ pub struct Actions {
     /// Why the encoder sends nothing, when it does not ([`encodes`](Self::encodes) is false): shown
     /// quiet in the panel so the Replay path (send the signal as recorded) is the obvious next step.
     pub refusal: Option<String>,
+    /// What it lacks is the remote's key, and a search can find that in several presses ([`crate::recover`]).
+    pub recoverable: bool,
 }
 
 /// Which code to build ([`build`]).
@@ -105,7 +107,8 @@ pub fn actions(protocol: &str, from: &DecodedSignal) -> Actions {
     let replays = replay_only(protocol, from);
     let encodes = from.encoder_capable && supported && !replays;
     if !encodes {
-        return Actions { encodes, rolls: false, buttons: Vec::new(), refusal: Some(refusal(protocol, from, supported, replays)) };
+        let recoverable = crate::recover::engine_for(protocol, from).is_some();
+        return Actions { encodes, rolls: false, buttons: Vec::new(), refusal: Some(refusal(protocol, from, supported, replays)), recoverable };
     }
     let gate = is_keeloq_non_car(protocol) || protocol_info(protocol).is_some_and(|i| i.category == Category::Gate);
     // A gate / garage / barrier / alarm remote, or a car remote with its own native buttons
@@ -123,7 +126,7 @@ pub fn actions(protocol: &str, from: &DecodedSignal) -> Actions {
     let like = as_kat(protocol, from);
     let next = next_of(&mut registry, &order, &like, &like, None);
     let rolls = next.and_then(|(_, sent)| sent).is_some_and(|sent| advances(&registry, protocol, from, &sent));
-    Actions { encodes, rolls, buttons, refusal: None }
+    Actions { encodes, rolls, buttons, refusal: None, recoverable: false }
 }
 
 /// How far a remote's counter moves with a press: below 0 for one that counts down.
@@ -143,11 +146,11 @@ fn as_kat(protocol: &str, from: &DecodedSignal) -> DecodedSignal {
 fn refusal(protocol: &str, from: &DecodedSignal, supported: bool, replays: bool) -> String {
     if !supported {
         return match protocol_info(protocol).map(|i| i.encryption) {
-            Some(e) if e.contains("Fixed") => format!("{protocol} is receive-only in KAT — no transmitter for this protocol."),
+            Some(e) if e.contains("Fixed") => format!("KAT only reads {protocol}. Its code is fixed: the frame below is the same with every press."),
             Some(e) if e.to_lowercase().contains("rolling") => {
-                format!("{protocol} is receive-only — it is a rolling code, so a captured press cannot be replayed.")
+                format!("KAT only reads {protocol}: it cannot make a new code for it.")
             }
-            _ => format!("{protocol} is receive-only — it is an encrypted code, so a captured press cannot be replayed."),
+            _ => format!("KAT only reads {protocol}: its code is encrypted, and KAT cannot make a new one."),
         };
     }
     if replays {

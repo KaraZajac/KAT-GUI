@@ -2,6 +2,7 @@
 //! screen shows it.
 
 use crate::doc::Work;
+use crate::layout;
 use crate::notes::{FieldNote, Reading};
 use eframe::egui::Context;
 use kat_core::analysis::check::{self, Check, Found};
@@ -39,6 +40,8 @@ pub enum Is {
     Check(usize),
     /// A number the decoder reads: its place in [`NUMBERS`].
     Number(usize),
+    /// What KAT knows to stand there, by its place in [`Bench::laid`].
+    Laid(usize),
     /// What its bits do from press to press.
     Plain(Class),
 }
@@ -55,6 +58,16 @@ pub struct Field {
     pub is: Is,
 }
 
+/// A field that KAT knows the protocol to have ([`crate::layout`]), where it stands in these frames.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Laid {
+    pub first: usize,
+    pub last: usize,
+    pub kind: layout::Kind,
+    pub name: &'static str,
+    pub note: &'static str,
+}
+
 pub struct Bench {
     /// What it is called in the notes.
     key: String,
@@ -65,6 +78,9 @@ pub struct Bench {
     /// What the decoder read in each press ([`NUMBERS`]), and where that stands in the frame.
     read: HashMap<usize, [Option<u32>; 3]>,
     known: Vec<(usize, Place)>,
+    /// The decoder's data word of each press, and how many bits it has.
+    words: HashMap<usize, (u64, usize)>,
+    pub laid: Vec<Laid>,
     pub pause_us: u32,
     pub rules: Rules,
     /// The rules that were found, to go back to.
@@ -99,8 +115,8 @@ pub struct Bench {
 }
 
 impl Bench {
-    /// Put a kind of signal on the bench. `saved`: how it was read before.
-    pub fn new(rec: &Recording, parts: Arc<Vec<Part>>, of: Vec<usize>, saved: &[Reading]) -> Option<Self> {
+    /// Put a kind of signal on the bench. `saved`: how it was read before. `given`: what the user calls the button of a part.
+    pub fn new(rec: &Recording, parts: Arc<Vec<Part>>, of: Vec<usize>, saved: &[Reading], given: &HashMap<usize, String>) -> Option<Self> {
         let first = parts.get(*of.first()?)?;
         let frame = first.press.and_then(|i| rec.press_frame(i));
         let measured = parts::measure(rec, first);
@@ -109,12 +125,19 @@ impl Bench {
             Some(f) => format!("{} {}", f.protocol, f.remote().unwrap_or_default()).trim().to_string(),
             None => format!("unread {:.0}", clock.map_or(0.0, |c| c.0)),
         };
-        let names = of.iter().filter_map(|&i| Some((i, rec.press_frame(parts.get(i)?.press?)?.button_label()))).collect();
+        let label = |i: usize| given.get(&i).cloned().or_else(|| Some(rec.press_frame(parts.get(i)?.press?)?.button_label()));
+        let names = of.iter().filter_map(|&i| Some((i, label(i)?))).collect();
         let numbers = |i: usize| {
             let s = &rec.press_frame(parts.get(i)?.press?)?.signal;
             Some((i, [s.serial, s.button.map(u32::from), s.counter.map(u32::from)]))
         };
         let read = of.iter().filter_map(|&i| numbers(i)).collect();
+        // (One that came in damaged says nothing of where the fields are.)
+        let word = |i: usize| {
+            let f = rec.press_frame(parts.get(i)?.press?).filter(|f| f.check != Some(false))?;
+            Some((i, (f.signal.data, f.signal.data_count_bit.min(64))))
+        };
+        let words = of.iter().filter_map(|&i| word(i)).collect();
         let usual = parts::usual_pause(rec, &parts, &of);
         let saved = saved.iter().find(|r| r.signal == key);
         let start = Rules { code: Code::Levels, flip: false, clock_us: clock.map_or(500.0, |c| c.0), skew_us: 0.0, beside: reverse::Beside::Fixed(0.0), line_up: reverse::LineUp::Shared, shift: 0 };
@@ -126,6 +149,8 @@ impl Bench {
             frames_at: Vec::new(),
             lines: HashMap::new(),
             known: Vec::new(),
+            words,
+            laid: Vec::new(),
             pause_us: saved.map_or(usual, |r| r.pause_us),
             rules: start,
             found: start,
@@ -191,22 +216,67 @@ impl Bench {
         self.version += 1;
     }
 
-    /// Where the numbers stand that the decoder reads.
+    /// Where the numbers stand that the decoder reads, and what else KAT knows of the frame.
     fn find_numbers(&mut self) {
+        self.known.clear();
+        self.laid.clear();
         let frames = self.frames();
-        let mut known = Vec::new();
+        self.find_layout(&frames);
+        // What the layout does not say is found by comparing: the bits that say in every press what the decoder says.
         for which in 0..NUMBERS.len() {
+            if self.known.iter().any(|k| k.0 == which) {
+                continue;
+            }
             let said: Option<Vec<u32>> = frames.iter().map(|f| self.read.get(&f.0)?[which]).collect();
             let Some(said) = said.filter(|s| !s.is_empty()) else { continue };
             let bits: Vec<Vec<bool>> = frames.iter().map(|f| f.2.clone()).collect();
             for place in values::find(&bits, &said) {
-                let free = |p: &(usize, Place)| p.1.first + p.1.bits <= place.first || place.first + place.bits <= p.1.first;
-                if known.iter().all(free) {
-                    known.push((which, place));
+                if self.is_free(place.first, place.first + place.bits - 1) {
+                    self.known.push((which, place));
                 }
             }
         }
-        self.known = known;
+    }
+
+    /// Whether nothing is known of these bits yet.
+    fn is_free(&self, first: usize, last: usize) -> bool {
+        self.known.iter().all(|(_, p)| p.first + p.bits <= first || last < p.first) && self.laid.iter().all(|l| l.last < first || last < l.first)
+    }
+
+    /// Where the fields stand that KAT knows the protocol to have: the decoder's data word is found among the bits, at the
+    /// same place in every press, or none of them is named. A number is taken only where it says what the decoder reads.
+    fn find_layout(&mut self, frames: &[(usize, usize, Vec<bool>)]) {
+        let Some(word) = self.protocol.as_deref().and_then(layout::of) else { return };
+        // A word that is filled up from the left has bits at its end that are not the frame's.
+        for full in [false, true] {
+            let mut at: HashMap<(isize, bool), usize> = HashMap::new();
+            let mut said: Vec<(u64, usize, [Option<u32>; 3])> = Vec::new();
+            for (part, _, bits) in frames {
+                let (Some(&(data, long)), Some(&numbers)) = (self.words.get(part), self.read.get(part)) else { continue };
+                let more = if full { word.bits.saturating_sub(long) } else { 0 };
+                for place in layout::find(bits, data >> more, long) {
+                    *at.entry(place).or_default() += 1;
+                }
+                said.push((data, long + more, numbers));
+            }
+            // In nearly every press: one in twenty can be odd. (As it is, rather than turned over, where it could be either.)
+            let nearly = |n: usize| n > 0 && n * 20 >= said.len() * 19;
+            let at = at.into_iter().filter(|(_, n)| nearly(*n)).map(|(place, _)| place).min_by_key(|(d, turned)| (*turned, d.unsigned_abs()));
+            let (Some((begins, turned)), Some(&(_, long, _))) = (at, said.first()) else { continue };
+            for f in &word.fields {
+                let place = f.place(long).and_then(|(a, z)| Some((a.checked_add_signed(begins)?, z.checked_add_signed(begins)?)));
+                let Some((first, last)) = place.filter(|(a, z)| *z < self.table.columns && self.is_free(*a, *z)) else { continue };
+                let which = [layout::Kind::Serial, layout::Kind::Button, layout::Kind::Counter].iter().position(|k| *k == f.kind);
+                let says_it = |which: usize| nearly(said.iter().filter(|(data, _, n)| n[which].is_none_or(|n| u64::from(n) == f.read(*data))).count());
+                match which.filter(|&w| f.name == NUMBERS[w] && f.note.is_empty()) {
+                    Some(w) if says_it(w) => self.known.push((w, Place { first, bits: f.width, inverted: turned, reversed: f.reversed })),
+                    // What is there now and then is not it.
+                    Some(_) => {}
+                    None => self.laid.push(Laid { first, last, kind: f.kind, name: &f.name, note: &f.note }),
+                }
+            }
+            return;
+        }
     }
 
     /// When each bit of a row begins and ends in the recording (µs).
@@ -245,8 +315,7 @@ impl Bench {
             return;
         }
         if self.search.is_none() {
-            let sets = reverse::frame_sets(&self.table, &self.presses());
-            let frames: Vec<Vec<Vec<bool>>> = sets.into_iter().map(|s| s.into_iter().map(|f| f.2).collect()).collect();
+            let frames = self.to_check();
             self.search = Some((self.version, Work::start(move || check::find_in(&frames))));
         }
         let Some((version, work)) = &mut self.search else { return };
@@ -257,7 +326,22 @@ impl Bench {
             ctx.request_repaint();
             return;
         }
-        self.searched = Some(version);
+        self.take_checks(&found);
+    }
+
+    /// The same at once, for who can wait.
+    pub fn look_for_checks_now(&mut self) {
+        let found = check::find_in(&self.to_check());
+        self.take_checks(&found);
+    }
+
+    /// The frames a checksum is looked for in: those of one length together.
+    fn to_check(&self) -> Vec<Vec<Vec<bool>>> {
+        reverse::frame_sets(&self.table, &self.presses()).into_iter().map(|s| s.into_iter().map(|f| f.2).collect()).collect()
+    }
+
+    fn take_checks(&mut self, found: &[Found]) {
+        self.searched = Some(self.version);
         let of = |f: &Found| Checked { check: f.check, holds: f.holds, of: f.of };
         let (sure, others): (Vec<&Found>, Vec<&Found>) = found.iter().partition(|f| f.is_sure());
         if self.by_hand {
@@ -298,8 +382,9 @@ impl Bench {
             let named = self.fields.iter().position(|f| (f.first..=f.last).contains(&c)).map(Is::Named);
             let check = || self.checks.iter().position(|k| (k.check.at..k.check.at + k.check.bits).contains(&c)).map(Is::Check);
             let number = || self.known.iter().find(|(_, p)| (p.first..p.first + p.bits).contains(&c)).map(|(which, _)| Is::Number(*which));
+            let laid = || self.laid.iter().position(|l| (l.first..=l.last).contains(&c)).map(Is::Laid);
             let plain = || self.columns.fields.iter().find(|f| (f.start..f.start + f.len).contains(&c)).map(|f| Is::Plain(f.class));
-            named.or_else(check).or_else(number).or_else(plain)
+            named.or_else(check).or_else(number).or_else(laid).or_else(plain)
         };
         let mut out: Vec<Field> = Vec::new();
         for c in 0..self.table.columns {
@@ -311,6 +396,7 @@ impl Bench {
                         Is::Named(i) => self.fields[i].name.clone(),
                         Is::Check(i) => self.checks[i].check.name(),
                         Is::Number(which) => NUMBERS[which].to_string(),
+                        Is::Laid(i) => self.laid[i].name.to_string(),
                         Is::Plain(class) => class_name(class).to_string(),
                     };
                     out.push(Field { first: c, last: c, name, is });
@@ -387,6 +473,17 @@ impl Bench {
             };
             return Some(format!("What KAT reads as {what}{how}."));
         }
+        if let Some(l) = self.laid.iter().find(|l| (l.first, l.last) == (first, last)) {
+            let what = match l.kind {
+                layout::Kind::Check => "KAT's decoder checks the frame with it",
+                layout::Kind::Fixed => "The same in every frame KAT knows",
+                layout::Kind::Code => "What it says KAT does not know",
+                layout::Kind::Serial => "It tells this remote from others",
+                layout::Kind::Button => "The button that was pressed",
+                layout::Kind::Counter => "It goes on with every press",
+            };
+            return Some(if l.note.is_empty() { format!("{what}.") } else { format!("{}: {}.", l.name, l.note) });
+        }
         let f = self.columns.fields.iter().find(|f| f.start <= first && last < f.start + f.len)?;
         Some(match f.class {
             Class::Fixed => "The same in every press.".into(),
@@ -458,13 +555,17 @@ impl Bench {
 }
 
 impl Checked {
-    /// "all 15 presses", "12 of 15 presses".
     pub fn often(&self) -> String {
-        match (self.holds, self.of) {
-            (_, 1) => if self.holds == 1 { "the one press there is".into() } else { "none".into() },
-            (h, n) if h == n => format!("all {n} presses"),
-            (h, n) => format!("{h} of {n} presses"),
-        }
+        often(self.holds, self.of)
+    }
+}
+
+/// "all 15 presses", "12 of 15 presses".
+pub fn often(holds: usize, of: usize) -> String {
+    match (holds, of) {
+        (_, 1) => if holds == 1 { "the one press there is".into() } else { "none".into() },
+        (h, n) if h == n => format!("all {n} presses"),
+        (h, n) => format!("{h} of {n} presses"),
     }
 }
 

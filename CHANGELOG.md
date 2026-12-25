@@ -2,6 +2,67 @@
 
 All notable changes to KAT-GUI are documented here.
 
+## [Unreleased]
+
+The window is laid out anew, so that one thing leads to the next, and says in words what you are looking at.
+
+### Added
+
+- **A start page**: listen to a remote, open a recording, or look around first. The recordings you opened last are listed, and
+  there is an example to try, the key of a car that never was. *KAT*, at the top left, leads back to it.
+- **Every press in a row**, over all the screens of a recording and in the colour of its button. The press you choose there, or go
+  to with the arrow keys, is what every screen is about. Signals that no decoder reads are among them.
+- **A recording in words**, on Overview and Waveform: what kind of remote it is and what KAT reads of it, what its presses show
+  together, and what you can do with it. For a signal nothing reads: what it looks like, and where to go on.
+- **Which button was it?** Where KAT does not read the button of a press, you can say it: one by one, or all of them as you wrote
+  them down ("3 unlocks, 3 trunks, 1 lock"). The names are kept with the recording and shown on every screen, in Remotes and in the
+  reports, and with them Bits finds which bits of an unknown signal belong to the button.
+- **Fields have the names KAT knows**, on Waveform, Bits and Edit: for 75 protocols the number, the button and the counter are named
+  also when nothing in the recording tells them, and for some the sync, the rolling part and the checksum. Protocols draws the frame.
+- **Cars**: what the keys of a car send on, by its years, whether KAT reads them, and *Listen*, which sets the radio for them. It is
+  found as one types it, "2016 Ford Escape". From KAT's data about the keys filed at the US FCC, for some 230 models.
+- **Save last 30 s**, on Live: what was just heard, as IQ, though nothing was recording. The samples of the last half minute stay in
+  memory while a radio listens, up to 128 MB for each.
+- **Compare** a press with any other, of the same recording or of another that is open, and signals nothing reads too. The bits that are
+  different are marked, and a box says what they are: "Counter, 1 later".
+- **Reports with pictures**: *Create report*, on Overview and on Remotes, makes a page that any browser shows and prints.
+- **KAT's pages in the program**: *In full*, on Protocols, is all that KAT's website says about a protocol, also without a network.
+- Terms are explained when you point at them.
+- Keys that work everywhere, listed by F1: Ctrl+1 to 5 for the ways to look at a recording, Ctrl+O, Ctrl+W, Ctrl+Tab, Ctrl+L.
+- A click with the right button copies the frame of a press, in hex or bits, and names the press.
+- Waveform shows the bits that were sent before and after those the decoder reads, in grey, and the bits of signals nothing reads.
+- A recording in which nothing was sent says so, and what to try.
+- *Clear* on Live can be taken back: what was heard and not saved can be had back until the line that says so is dismissed.
+- What is told at the top can be acted on: *Show it*, *Open the folder*, *Get it back*.
+- With many recordings open, all of them are in a list, and a click with the middle button closes one.
+- On Overview the remotes of a recording are listed by their names, and a click goes to the first press of one.
+
+### Changed
+
+- **Two lines instead of nine tabs.** The first is what is open: the radio, each recording, Cars, Remotes and Protocols. The second is
+  how to look at it. The screens of a recording have plainer names: *Session* is now **Overview**, *Capture* **Waveform**, *Analysis*
+  **Timing**, *Reverse* **Bits**, and *Edit* **Edit and send**. Live has **Timeline** and **Waterfall**.
+- **Sending has two cards**: *A new code* of the remote, as if one of its buttons was pressed, or *This frame*, the very one on
+  screen. *Send now* is called *Send this frame*. Every button that puts something on the air has the sign of a transmitter, and
+  *This frame* says when a later code of the remote has been recorded already.
+- A saved KeeLoq remote shows the buttons that have a name, in order; the other codes it could send are under *More*.
+- A frame with a long wake-up opens on its bits.
+- *Create report* on Timing is called *Save the measurements*; it is a text file as before. The report on a remote is a page now, not a
+  text file.
+
+### Fixed
+
+- *Clear* on Live deleted everything heard at one click, with its safety copy.
+- Edit said that no checksum was found of frames whose checksum KAT's own decoder checks. It says now that it holds.
+- Edit and Waveform gave different lengths of the same frame, without a word. Edit says which of its bits KAT's decoder reads, and
+  Waveform how many more were sent.
+- A few frames whose bits could not be laid out were shown as a stub of two bits, to be changed and sent. Edit says so instead.
+- With the whole recording on screen, choosing a press did not choose it.
+- Without a radio Live asked to press *Start*, which could not be pressed.
+- The button that closes a recording was out of reach when the names of several filled the line.
+- In a short lane a press without room for its name was a grey box. It shows as much as there is room for.
+- *Send this frame* names what is wrong with a frequency also when no radio is plugged in.
+
 ## [2.0.1] - 2026-12-24
 
 Recover key no longer takes the graphics card where the processor is the faster of the two. Everything else is as in 2.0.0.

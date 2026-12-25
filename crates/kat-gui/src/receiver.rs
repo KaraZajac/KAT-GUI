@@ -187,6 +187,10 @@ pub enum Go {
     Session,
     /// This press, or the last signal, to be changed and sent.
     Edit(Option<usize>),
+    /// Forget what was heard so far.
+    Clear,
+    /// Find a car, to have the radio set for it.
+    Cars,
 }
 
 /// The radios side by side: the one in front is chosen, and another can be added.
@@ -280,6 +284,9 @@ fn about(ui: &mut Ui, radio: &mut Radio, sight: &mut Sight, p: &Palette, into: O
             ui.add(egui::Label::new(RichText::new("Played as if a radio heard it.").color(p.subtext)).wrap());
         } else {
             frequency(ui, &mut radio.tuning, sight, p, hops);
+            if ui.button("Set it for a car").on_hover_text("Find the car, see what its keys send on, and have the radio set for them").clicked() {
+                go = Some(Go::Cars);
+            }
             if can_hop && !hops {
                 not_heard(ui, p, &[radio.tuning.frequency]);
             }
@@ -313,12 +320,19 @@ fn about(ui: &mut Ui, radio: &mut Radio, sight: &mut Sight, p: &Palette, into: O
         let rec = s.air.live.recording();
         (!rec.bursts.is_empty(), sight.press(rec))
     };
-    let edit = Button::new("Change and send");
-    if crate::theme::wide(ui, any, edit, 38.0).on_hover_text("Change the bits of this press, or send it as it is").on_disabled_hover_text("Nothing heard yet").clicked() {
-        go = Some(Go::Edit(press));
-    }
-    // The words of the second one need more room.
-    let (first, second) = (egui::vec2(120.0, 38.0), egui::vec2(ui.available_width() - 128.0, 38.0));
+    // What was heard, and below it the raw samples.
+    let half = egui::vec2((ui.available_width() - 8.0) / 2.0, 38.0);
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        let session = ui.add_enabled(any, Button::new("Look at it all").min_size(half)).on_hover_text("Everything heard so far, as a recording: in Overview, and from there on every other screen").on_disabled_hover_text("Nothing heard yet");
+        if session.clicked() {
+            go = Some(Go::Session);
+        }
+        let edit = ui.add_enabled(any, Button::new("Edit and send").min_size(half)).on_hover_text("Send this remote's next code, or change the bits of this press").on_disabled_hover_text("Nothing heard yet");
+        if edit.clicked() {
+            go = Some(Go::Edit(press));
+        }
+    });
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
         let why_not = match (state, radio.choice()) {
@@ -328,11 +342,8 @@ fn about(ui: &mut Ui, radio: &mut Radio, sight: &mut Sight, p: &Palette, into: O
             (State::On, _) if into.is_some() => None,
             _ => Some("Start the radio first"),
         };
-        record(ui, radio, p, first, recording.map(|r| r.bytes), why_not, into);
-        let session = ui.add_enabled(any, Button::new("Open in Session").min_size(second)).on_hover_text("Everything heard so far, by remote").on_disabled_hover_text("Nothing heard yet");
-        if session.clicked() {
-            go = Some(Go::Session);
-        }
+        record(ui, radio, p, half, recording.map(|r| r.bytes), why_not, into);
+        save_last(ui, radio, half, samples, into);
     });
     if radio.tuning != before {
         radio.tuned();
@@ -357,6 +368,27 @@ fn record(ui: &mut Ui, radio: &Radio, p: &Palette, wide: egui::Vec2, bytes: Opti
                 radio.record(into.clone());
             }
         }
+    }
+}
+
+/// The button that saves the samples that came in last: what was just heard, though nothing was recording.
+fn save_last(ui: &mut Ui, radio: &Radio, size: egui::Vec2, samples: bool, into: Option<&PathBuf>) {
+    let (seconds, saving) = {
+        let s = radio.shared();
+        (s.last.seconds(), s.saving)
+    };
+    let why_not = match into {
+        _ if saving => Some("They are being written"),
+        _ if !samples => Some("This radio gives no raw samples"),
+        _ if radio.hops() => Some("Stop hopping first. A recording has one frequency"),
+        Some(_) if seconds > 0 => None,
+        _ => Some("Start the radio first"),
+    };
+    let words = if saving { "Saving".to_string() } else { format!("Save last {} s", if seconds > 0 { seconds } else { 30 }) };
+    let button = ui.add_enabled(why_not.is_none(), Button::new(words).min_size(size));
+    let button = button.on_hover_text("Write the raw samples of what was just heard into a file, though nothing was recording").on_disabled_hover_text(why_not.unwrap_or_default());
+    if let (true, Some(into)) = (button.clicked(), into) {
+        radio.save_last(into.clone());
     }
 }
 
@@ -603,12 +635,17 @@ fn size(bytes: u64) -> String {
     if bytes >= 1 << 30 { format!("{:.2} GB", bytes as f64 / (1u64 << 30) as f64) } else { format!("{:.0} MB", bytes as f64 / (1u64 << 20) as f64) }
 }
 
-/// The press the screen tells about, in large. `library`: what the user calls its remote.
-pub fn heard(ui: &mut Ui, p: &Palette, air: &Air, press: Option<usize>, state: State, library: &Library) {
+/// The press the screen tells about, in large. `radio`: there is one. `library`: what the user calls its remote.
+pub fn heard(ui: &mut Ui, p: &Palette, air: &Air, press: Option<usize>, state: State, radio: bool, library: &Library) {
     let rec = air.live.recording();
     let Some(f) = press.and_then(|i| rec.press_frame(i)) else {
         ui.label(RichText::new(if state == State::On { "Listening" } else { "Nothing heard yet" }).font(bold(22.0)));
-        ui.add(egui::Label::new(RichText::new(if state == State::On { "Press a button on a remote." } else { "Start the radio, then press a button on a remote." }).color(p.subtext)).wrap());
+        let what = match (state, radio) {
+            (State::On, _) => "Press a button on a remote.",
+            (_, true) => "Start the radio, then press a button on a remote.",
+            (_, false) => "Plug in a radio, start it, and press a button on a remote.",
+        };
+        ui.add(egui::Label::new(RichText::new(what).color(p.subtext)).wrap());
         return;
     };
     ui.label(RichText::new(f.button_label()).font(bold(28.0)));

@@ -3,19 +3,23 @@
 use crate::codes::{Codes, From};
 use crate::create::{self, Making};
 use crate::recover;
-use crate::doc::{load, Doc, Loaded, Subject};
+use crate::doc::{load, Doc, Loaded, Subject, Work};
 use crate::library::{self, Library, Remote};
 use crate::notes::Mark;
 use crate::keep::{Done, Keeping};
+use crate::keys;
+use crate::naming::{self, Naming};
 use crate::news::{self, News};
-use crate::radio::{How, Tuning};
+use crate::radio::{Demodulation, How, Tuning};
 #[cfg(test)]
 use crate::radio::Radio;
 use crate::radios::{left_in, Radios, Saved};
 use crate::receiver::{self, Go};
+use crate::start::{self, Recent};
 use crate::theme::{self, bold, Flavour, Palette};
-use crate::{analysis, capture, edit, live, protocols, remotes, reverse, session, settings, waterfall};
-use eframe::egui::{self, Button, CentralPanel, Context, Margin, Panel, Pos2, RichText, ScrollArea, Sense, Shape, Stroke, Ui};
+use crate::time::length;
+use crate::{analysis, capture, cars, edit, live, paper, protocols, remotes, reverse, session, settings, strip, versus, waterfall};
+use eframe::egui::{self, Button, CentralPanel, Context, Margin, Panel, Pos2, RichText, ScrollArea, Sense, Shape, Stroke, Ui, WidgetInfo};
 use kat_core::recording::{IqSettings, Kind, Recording};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -25,6 +29,8 @@ use std::time::Duration;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Screen {
+    /// The page the program begins with.
+    Start,
     Live,
     Waterfall,
     Session,
@@ -32,6 +38,7 @@ pub enum Screen {
     Analysis,
     Reverse,
     Edit,
+    Cars,
     Remotes,
     Protocols,
     Settings,
@@ -45,23 +52,15 @@ impl Screen {
 
     /// It shows one of the open recordings.
     fn is_opened(self) -> bool {
-        !self.is_live() && !matches!(self, Screen::Remotes | Screen::Protocols | Screen::Settings)
+        RECORDING.iter().any(|(s, _)| *s == self)
     }
 }
 
-const SCREENS: [(Screen, &str); 9] = [
-    (Screen::Live, "Live"),
-    (Screen::Waterfall, "Waterfall"),
-    (Screen::Session, "Session"),
-    (Screen::Capture, "Capture"),
-    (Screen::Analysis, "Analysis"),
-    (Screen::Reverse, "Reverse"),
-    (Screen::Edit, "Edit"),
-    (Screen::Remotes, "Remotes"),
-    (Screen::Protocols, "Protocols"),
-];
+/// The ways to look at what a radio hears, and those to look at a recording, from the whole of it to its bits.
+const LIVE: [(Screen, &str); 2] = [(Screen::Live, "Timeline"), (Screen::Waterfall, "Waterfall")];
+const RECORDING: [(Screen, &str); 5] = [(Screen::Session, "Overview"), (Screen::Capture, "Waveform"), (Screen::Analysis, "Timing"), (Screen::Reverse, "Bits"), (Screen::Edit, "Edit and send")];
 
-/// Below this width of the window the open recordings have a line of their own.
+/// Below this width of the window the first line is written shorter.
 const NARROW: f32 = 1_200.0;
 
 /// What is remembered from one run to the next.
@@ -80,11 +79,14 @@ struct Settings {
     contrast: f32,
     /// Ask at every start whether there is a newer KAT-GUI.
     updates: bool,
+    /// The recordings that were opened, the last one first.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    recent: Vec<Recent>,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { flavour: Flavour::default(), tuning: Tuning::default(), radio: String::new(), more: Vec::new(), window: 10.0, brightness: 1.0, contrast: 1.0, updates: true }
+        Self { flavour: Flavour::default(), tuning: Tuning::default(), radio: String::new(), more: Vec::new(), window: 10.0, brightness: 1.0, contrast: 1.0, updates: true, recent: Vec::new() }
     }
 }
 
@@ -107,6 +109,30 @@ pub struct Start {
 struct Note {
     text: String,
     bad: bool,
+    act: Option<Act>,
+}
+
+/// What can be done about a line.
+enum Act {
+    /// Show this recording.
+    Show(PathBuf),
+    /// See the files in this folder.
+    Folder(PathBuf),
+    /// Have back what was cleared, from these files. They are deleted with the line.
+    Back(Vec<PathBuf>),
+    /// See this page in the browser.
+    Page(PathBuf),
+}
+
+impl Act {
+    fn name(&self) -> &'static str {
+        match self {
+            Act::Show(_) => "Show it",
+            Act::Folder(_) => "Open the folder",
+            Act::Back(_) => "Get it back",
+            Act::Page(_) => "Open it",
+        }
+    }
 }
 
 struct Load {
@@ -133,6 +159,9 @@ enum For {
 pub struct App {
     flavour: Flavour,
     pub screen: Screen,
+    /// How a radio, and how a recording, was looked at last.
+    looks: (Screen, Screen),
+    recent: Vec<Recent>,
     pub docs: Vec<Doc>,
     pub active: usize,
     /// Bring the active recording's tab into view.
@@ -158,9 +187,16 @@ pub struct App {
     pub library: Library,
     pub desk: remotes::Desk,
     pub shelf: protocols::Shelf,
+    pub garage: cars::Garage,
     pub keys: settings::Desk,
     /// The press that is being saved to a file of its own.
     pub keeping: Option<Keeping>,
+    /// A report that is being made, and what its file is to be called.
+    paper: Option<(String, Work<String>)>,
+    /// The list of the keys is shown.
+    pub keys_shown: bool,
+    /// The presses that are being named, and the recording they are of.
+    pub naming: Option<(usize, Naming)>,
     /// A remote that is being made; and the names of those that were, by their files' checksums, until the library has them.
     pub making: Option<Making>,
     called: Vec<(String, String)>,
@@ -191,8 +227,14 @@ impl App {
         theme::apply(ctx, settings.flavour);
         let mut app = Self {
             flavour: settings.flavour,
-            // To a recording that is given, or to playing one; else to the radio.
-            screen: if files.is_empty() { Screen::Live } else { Screen::Capture },
+            // To a recording that is given, or to playing one; else to the page that leads to either.
+            screen: match (files.is_empty(), how.play.is_empty()) {
+                (false, _) => Screen::Capture,
+                (true, false) => Screen::Live,
+                (true, true) => Screen::Start,
+            },
+            looks: (Screen::Live, Screen::Capture),
+            recent: settings.recent.clone(),
             docs: Vec::new(),
             active: 0,
             reveal: false,
@@ -204,8 +246,12 @@ impl App {
             desk: remotes::Desk::default(),
             left: dir.as_ref().map_or(Vec::new(), |d| left_in(&d.join("heard"))),
             shelf: protocols::Shelf::default(),
+            garage: cars::Garage::default(),
             keys: settings::Desk::new(keys),
             keeping: None,
+            paper: None,
+            keys_shown: false,
+            naming: None,
             making: None,
             called: Vec::new(),
             codes: Codes::new(dir.as_deref()),
@@ -294,10 +340,20 @@ impl App {
 
     /// Open what the user chose, and show it.
     fn take(&mut self, files: &[PathBuf]) {
-        if self.screen.is_live() && !files.is_empty() {
-            self.screen = Screen::Capture;
+        if !files.is_empty() && !self.screen.is_opened() {
+            self.screen = self.looks.1;
         }
         self.open(files);
+    }
+
+    /// Remember that a recording was opened. (The example is on the start page anyway.)
+    fn remember(&mut self, rec: &Recording) {
+        if rec.path.file_name().is_some_and(|n| n == start::EXAMPLE) {
+            return;
+        }
+        self.recent.retain(|r| r.path != rec.path);
+        self.recent.insert(0, Recent::new(rec));
+        self.recent.truncate(start::MOST);
     }
 
     fn arrivals(&mut self, ctx: &Context) {
@@ -325,9 +381,10 @@ impl App {
                 Ok(r) => r,
                 Err(TryRecvError::Disconnected) => Err("It could not be read".to_string()),
             };
-            let Load { name, order, show, press, call, .. } = self.loads.remove(i);
+            let Load { name, path, order, show, press, call, .. } = self.loads.remove(i);
             match result {
                 Ok(loaded) => {
+                    self.remember(&loaded.rec);
                     self.called.extend(call.map(|c| (loaded.id.clone(), c)));
                     self.arrive(loaded, order, show);
                     if let (Some((press, screen)), Some(doc)) = (press, self.docs.iter_mut().find(|d| d.order == order)) {
@@ -335,11 +392,16 @@ impl App {
                         self.screen = screen;
                     }
                 }
-                Err(e) => self.complain(format!("{name} did not open. {e}")),
+                Err(e) => {
+                    self.recent.retain(|r| r.path != path);
+                    self.complain(format!("{name} did not open. {e}"));
+                }
             }
         }
-        if let Some((text, good)) = self.library.arrivals() {
-            self.told.push(Note { text, bad: !good });
+        match self.library.arrivals() {
+            Some((text, true)) => self.tell(text, None),
+            Some((text, false)) => self.complain(text),
+            None => {}
         }
         if self.is_busy() {
             ctx.request_repaint_after(Duration::from_millis(60));
@@ -401,7 +463,7 @@ impl App {
             self.look_closer(Go::Capture(n));
             self.screen = screen;
         } else if path.as_os_str().is_empty() {
-            self.told.push(Note { text: "The radio heard this press, and no recording of it was saved.".into(), bad: true });
+            self.complain("The radio heard this press, and no recording of it was saved.".into());
         } else if !path.exists() {
             self.complain(format!("{} is not there any more.", path.display()));
         } else {
@@ -432,7 +494,96 @@ impl App {
     }
 
     fn complain(&mut self, text: String) {
-        self.told.push(Note { text, bad: true });
+        self.told.push(Note { text, bad: true, act: None });
+    }
+
+    /// Tell what was done. It takes the place of what was told before, but for what is wrong and what can be had back.
+    fn tell(&mut self, text: String, act: Option<Act>) {
+        self.told.retain(|t| t.bad || matches!(t.act, Some(Act::Back(_))));
+        self.told.push(Note { text, bad: false, act });
+    }
+
+    /// Tell where a file is.
+    fn tell_where(&mut self, what: &str, path: &Path) {
+        self.tell(format!("{what} {}", path.display()), path.parent().map(|d| Act::Folder(d.to_path_buf())));
+    }
+
+    /// The lines for the user, and what can be done about each.
+    fn lines(&mut self, ui: &mut Ui, p: &Palette) {
+        let (mut done, mut act) = (None, false);
+        for (i, t) in self.told.iter().enumerate() {
+            Panel::top(egui::Id::unique(("told", i))).frame(egui::Frame::new().fill(p.tint(if t.bad { p.red } else { p.green }, 0.2)).inner_margin(Margin::symmetric(16, 8))).show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.button("Dismiss").clicked() {
+                            done = Some(i);
+                        }
+                        if t.act.as_ref().is_some_and(|a| ui.button(a.name()).clicked()) {
+                            (done, act) = (Some(i), true);
+                        }
+                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| ui.add(egui::Label::new(&t.text).wrap()));
+                    });
+                });
+            });
+        }
+        let Some(note) = done.map(|i| self.told.remove(i)) else { return };
+        match (note.act, act) {
+            (Some(Act::Show(path)), true) => self.take(&[path]),
+            (Some(Act::Folder(dir)), true) => {
+                if let Err(e) = settings::open(&dir) {
+                    self.complain(e);
+                }
+            }
+            (Some(Act::Page(file)), true) => {
+                if let Err(e) = settings::show_file(&file) {
+                    self.complain(e);
+                }
+            }
+            (Some(Act::Back(files)), true) => self.save_heard(files),
+            (Some(Act::Back(files)), false) => files.iter().for_each(|f| drop(std::fs::remove_file(f))),
+            _ => {}
+        }
+    }
+
+    /// Forget what the radios heard so far, and begin anew. It can be had back for as long as the line that says so is there.
+    fn clear_heard(&mut self) {
+        let dir = self.dir.as_ref().map(|d| d.join("heard"));
+        let presses: usize = self.radios.all.iter().map(|u| u.radio.shared().air.live.recording().presses.len()).sum();
+        let files: Vec<PathBuf> = self.radios.all.iter_mut().filter_map(|u| u.begin_anew(dir.as_deref())).collect();
+        // What was cleared before that is gone for good.
+        for t in self.told.extract_if(.., |t| matches!(t.act, Some(Act::Back(_)))) {
+            if let Some(Act::Back(files)) = t.act {
+                files.iter().for_each(|f| drop(std::fs::remove_file(f)));
+            }
+        }
+        if !files.is_empty() {
+            let what = match presses {
+                0 => "What was heard is cleared.".to_string(),
+                1 => "Cleared: 1 press that was not saved.".to_string(),
+                n => format!("Cleared: {n} presses that were not saved."),
+            };
+            self.tell(what, Some(Act::Back(files)));
+        }
+    }
+
+    /// Move what a radio heard from KAT-GUI's folder to that of the recordings, and open it.
+    fn save_heard(&mut self, files: Vec<PathBuf>) {
+        let Some(into) = self.recordings.clone() else { return };
+        let mut open = Vec::new();
+        for f in files {
+            let name = f.file_name().unwrap_or_default().to_string_lossy().replace("-cleared", "");
+            let to = kat_core::export::unique_path(&into.join(format!("live_{name}")));
+            // (Another disk takes a copy.)
+            let moved = std::fs::create_dir_all(&into).and_then(|()| std::fs::rename(&f, &to).or_else(|_| std::fs::copy(&f, &to).and_then(|_| std::fs::remove_file(&f))));
+            match moved {
+                Ok(()) => open.push(to),
+                Err(e) => self.complain(format!("{} could not be moved to {}. {e}", f.display(), into.display())),
+            }
+        }
+        if let [one] = &open[..] {
+            self.tell_where("Saved to", one);
+        }
+        self.take(&open);
     }
 
     fn save_notes(&mut self, now: bool) {
@@ -458,7 +609,7 @@ impl App {
         let mut radios = self.radios.saved();
         let first = radios.remove(0);
         let sight = &self.radios.front().sight;
-        let now = Settings { flavour: self.flavour, tuning: first.tuning, radio: first.radio, more: radios, window: sight.window, brightness: sight.brightness, contrast: sight.contrast, updates: self.news.at_start };
+        let now = Settings { flavour: self.flavour, tuning: first.tuning, radio: first.radio, more: radios, window: sight.window, brightness: sight.brightness, contrast: sight.contrast, updates: self.news.at_start, recent: self.recent.clone() };
         if now == self.written {
             return;
         }
@@ -487,7 +638,7 @@ impl App {
                 let text = if several { format!("{}: {t}", u.name()) } else { t };
                 // The same once more says nothing new.
                 if self.told.iter().all(|o| o.text != text) {
-                    self.told.push(Note { text, bad: true });
+                    self.told.push(Note { text, bad: true, act: None });
                 }
             }
             finished.extend(recorded);
@@ -498,7 +649,7 @@ impl App {
             }
         }
         for path in &finished {
-            self.told.push(Note { text: format!("Recorded to {}", path.display()), bad: false });
+            self.tell(format!("Recorded to {}", path.display()), Some(Act::Show(path.clone())));
         }
         self.open(&finished);
         self.radios.settle();
@@ -511,6 +662,8 @@ impl App {
             let s = u.radio.shared();
             (s.air.live.until(s.air.now_us), s.air.id.clone())
         };
+        // The press Live tells about.
+        let told = u.sight.press(&rec);
         let which = if self.radios.several() { format!(", {:.2} MHz", f64::from(rec.frequency) / 1e6) } else { String::new() };
         rec.name = format!("Heard until {}{which}", chrono::Local::now().format("%H:%M"));
         let number = u.number;
@@ -537,7 +690,12 @@ impl App {
                 self.docs[place].go_to(press);
                 Screen::Capture
             }
-            Go::Session => Screen::Session,
+            Go::Session | Go::Clear | Go::Cars => {
+                if let Some(press) = told {
+                    self.docs[place].go_to(press);
+                }
+                Screen::Session
+            }
             Go::Edit(press) => {
                 let doc = &mut self.docs[place];
                 match (press, doc.rec.bursts.last().map(|b| (b.start_us as f64, b.end_us as f64))) {
@@ -577,21 +735,9 @@ impl App {
                 let _ = std::fs::remove_file(f);
             }
         }
-        if let (true, Some(into)) = (keep, self.recordings.clone()) {
-            let mut open = Vec::new();
-            for f in std::mem::take(&mut self.left) {
-                let to = kat_core::export::unique_path(&into.join(format!("live_{}", f.file_name().unwrap_or_default().to_string_lossy())));
-                // (Another disk takes a copy.)
-                let moved = std::fs::create_dir_all(&into).and_then(|()| std::fs::rename(&f, &to).or_else(|_| std::fs::copy(&f, &to).and_then(|_| std::fs::remove_file(&f))));
-                match moved {
-                    Ok(()) => open.push(to),
-                    Err(e) => self.complain(format!("{} could not be moved to {}. {e}", f.display(), into.display())),
-                }
-            }
-            if let [one] = &open[..] {
-                self.told.push(Note { text: format!("Saved to {}", one.display()), bad: false });
-            }
-            self.take(&open);
+        if keep {
+            let files = std::mem::take(&mut self.left);
+            self.save_heard(files);
         }
     }
 
@@ -648,7 +794,7 @@ impl App {
     fn poll_recovery(&mut self, ctx: &Context) {
         let Some(done) = self.recovery.as_mut().and_then(|r| r.done()) else { return };
         self.recovery = None;
-        self.told.push(Note { text: done.message, bad: !done.found });
+        if done.found { self.tell(done.message, None) } else { self.complain(done.message) }
         // Read the open recordings again, so they decode with the key.
         if done.redecode {
             self.reload();
@@ -679,7 +825,7 @@ impl App {
         let mut stop = false;
         Panel::top("recovering").frame(egui::Frame::new().fill(p.tint(p.mauve, 0.18)).inner_margin(Margin::symmetric(16, 8))).show(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.spinner();
+                ui.add(egui::Spinner::new().size(16.0));
                 let left = progress
                     .left
                     .map(|d| {
@@ -714,7 +860,7 @@ impl App {
         // A saved key has a press, and no place on a time line.
         let press = part.as_ref().map_or_else(|| doc.press(), |p| p.press);
         if part.is_none() && press.is_none() {
-            self.told.push(Note { text: "There is no signal here to save.".into(), bad: true });
+            self.complain("There is no signal here to save.".into());
             return;
         }
         let mut capture = kat_core::save::capture(&doc.rec, part.as_ref(), press);
@@ -754,7 +900,7 @@ impl App {
 
     /// Open a remote that was made just now, to send its codes.
     fn made(&mut self, path: PathBuf, name: String) {
-        self.told.push(Note { text: format!("Saved to {}", path.display()), bad: false });
+        self.tell_where("Saved to", &path);
         let path = std::fs::canonicalize(&path).unwrap_or(path);
         self.open(std::slice::from_ref(&path));
         if let Some(load) = self.loads.iter_mut().find(|l| l.path == path) {
@@ -768,11 +914,11 @@ impl App {
         let name = format!("live_{}.sub", chrono::Local::now().format("%Y%m%d-%H%M%S"));
         let path = kat_core::export::unique_path(&into.join(name));
         let doc = &self.docs[i];
+        let (order, id) = (doc.order, doc.id().to_string());
         let written = std::fs::create_dir_all(into).map_err(|e| e.to_string()).and_then(|()| doc.rec.save_sub(&path));
         match written {
             Ok(()) => {
-                self.told.push(Note { text: format!("Saved to {}", path.display()), bad: false });
-                let (order, id) = (doc.order, doc.id().to_string());
+                self.tell_where("Saved to", &path);
                 if let Some(u) = self.radios.of(&id) {
                     self.radios.all[u].is_done_with();
                 }
@@ -784,37 +930,70 @@ impl App {
         }
     }
 
+    /// Make a report on the open recording. It is written once it is there ([`App::paper_is_ready`]).
+    fn make_report(&mut self, ctx: &Context) {
+        let Some(doc) = self.docs.get_mut(self.active) else { return };
+        let Some(parts) = doc.parts(ctx) else { return };
+        let known = self.library.remotes.iter().map(|r| (r.protocol.clone(), r.number.clone(), r.name.trim().to_string(), r.car.clone())).collect();
+        let order = paper::Order { rec: doc.rec.clone(), parts, notes: doc.notes.clone(), known };
+        let stem = Path::new(&doc.rec.name).file_stem().map_or_else(|| "recording".into(), |s| s.to_string_lossy().into_owned());
+        self.paper = Some((format!("{stem}_report.html"), Work::start(move || order.make())));
+    }
+
+    /// Write the report that was being made.
+    fn paper_is_ready(&mut self, ctx: &Context) {
+        let Some((name, mut work)) = self.paper.take() else { return };
+        let done = work.look(ctx).cloned();
+        match (done, &work) {
+            (Some(text), _) => self.write_page(&name, &text),
+            (None, Work::Failed) => self.complain("The report could not be made.".into()),
+            (None, _) => self.paper = Some((name, work)),
+        }
+    }
+
+    fn write_page(&mut self, name: &str, text: &str) {
+        if let Some(path) = self.write_text(name, text) {
+            self.tell(format!("Report saved to {}", path.display()), Some(Act::Page(path)));
+        }
+    }
+
     /// Write what was measured of the part that is being analysed to a text file.
     fn save_report(&mut self, ctx: &Context) {
         let Some(doc) = self.docs.get_mut(self.active) else { return };
         let Some(study) = doc.subject(ctx).and_then(|s| doc.study(ctx, s)).flatten() else { return };
         let which = study.part.press.map_or_else(|| format!("{:.2}s", study.part.start_us as f64 / 1e6), |i| format!("press_{}", i + 1));
         let text = analysis::report(doc, &study);
-        self.save_text(&format!("{which}.txt"), "Report saved to", &text);
+        self.save_text(&format!("{which}.txt"), "The measurements are in", &text);
     }
 
-    /// Write what is known of remote `i` to a text file.
+    /// Write a report on remote `i`.
     fn save_remote(&mut self, i: usize) {
         let Some(r) = self.library.remotes.get(i) else { return };
-        let (name, text) = (if r.name.trim().is_empty() { r.key() } else { r.title().to_string() }, r.report());
-        self.write_text(&format!("{name}.txt"), "Report saved to", &text);
+        let (name, text) = (if r.name.trim().is_empty() { r.key() } else { r.title().to_string() }, paper::remote(r));
+        self.write_page(&format!("{name}.html"), &text);
     }
 
     /// Write `text` beside the recordings, under the name of the open one and `end`, and say so.
     fn save_text(&mut self, end: &str, told: &str, text: &str) {
         let Some(doc) = self.docs.get(self.active) else { return };
         let stem = Path::new(&doc.rec.name).file_stem().map_or_else(|| "recording".into(), |s| s.to_string_lossy().into_owned());
-        self.write_text(&format!("{stem}_{end}"), told, text);
+        if let Some(path) = self.write_text(&format!("{stem}_{end}"), text) {
+            self.tell_where(told, &path);
+        }
     }
 
-    fn write_text(&mut self, name: &str, told: &str, text: &str) {
-        let Some(into) = &self.recordings else { return };
+    /// Write a file beside the recordings: where it is now.
+    fn write_text(&mut self, name: &str, text: &str) -> Option<PathBuf> {
+        let into = self.recordings.as_ref()?;
         // Letters every system takes in a name.
         let name: String = name.chars().map(|c| if c.is_control() || r#"<>:"/\|?*"#.contains(c) { '-' } else { c }).collect();
         let path = kat_core::export::unique_path(&into.join(name));
         match std::fs::create_dir_all(into).and_then(|()| std::fs::write(&path, text)) {
-            Ok(()) => self.told.push(Note { text: format!("{told} {}", path.display()), bad: false }),
-            Err(e) => self.complain(format!("{} was not written. {e}", path.display())),
+            Ok(()) => Some(path),
+            Err(e) => {
+                self.complain(format!("{} was not written. {e}", path.display()));
+                None
+            }
         }
     }
 
@@ -849,43 +1028,19 @@ impl App {
         }
     }
 
+    /// The first line: what is open. The radio, the recordings, and the two books to look things up in.
     fn bar(&mut self, ui: &mut Ui, p: &Palette) {
-        // In a narrow window the open recordings have a line of their own.
         let narrow = ui.available_width() < NARROW;
         ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = if narrow { 8.0 } else { 14.0 };
-            logo(ui, p);
-            egui::Frame::new().fill(p.crust).corner_radius(10.0).inner_margin(3.0).show(ui, |ui| {
-                ui.spacing_mut().item_spacing.x = 2.0;
-                if narrow {
-                    ui.spacing_mut().button_padding.x = 8.0;
-                }
-                for (screen, name) in SCREENS {
-                    let fill = if self.screen == screen { p.surface0 } else { p.crust };
-                    if ui.add(Button::new(RichText::new(name).font(bold(14.0))).fill(fill).stroke(Stroke::NONE)).clicked() {
-                        self.go_to_screen(screen);
-                    }
-                }
-            });
+            ui.spacing_mut().item_spacing.x = if narrow { 6.0 } else { 9.0 };
+            if narrow {
+                ui.spacing_mut().button_padding.x = 9.0;
+            }
+            if logo(ui, p).on_hover_text("Start page").clicked() {
+                self.screen = Screen::Start;
+            }
+            self.live_tab(ui, p, narrow);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.spacing_mut().item_spacing.x = 8.0;
-                let open = if self.screen.is_live() {
-                    receiver::start_stop(ui, &mut self.radios, p);
-                    ui.button("Open")
-                } else {
-                    let open = theme::primary(ui, p, "Open");
-                    // The radio goes on listening behind the other screens.
-                    if self.radios.is_listening() {
-                        let stop = Button::new("Stop").stroke(Stroke::new(1.0, p.mauve));
-                        if ui.add(stop).on_hover_text("The radio is listening").clicked() {
-                            self.radios.toggle(true);
-                        }
-                    }
-                    open
-                };
-                if open.clicked() {
-                    self.choose_files(ui.ctx(), For::Opening);
-                }
                 if theme::icon(ui, p, "Settings", "Settings: new versions, and your key files", self.screen == Screen::Settings, theme::sliders).clicked() {
                     self.screen = Screen::Settings;
                 }
@@ -893,76 +1048,206 @@ impl App {
                 if theme::icon(ui, p, other.name(), &format!("Change the colours to Catppuccin {}", other.name()), false, theme::halves).clicked() {
                     self.set_flavour(ui.ctx(), other);
                 }
-                if !narrow {
-                    self.opened(ui, p);
+                for (screen, name, about) in [(Screen::Protocols, "Protocols", "What KAT knows of each kind of remote"), (Screen::Remotes, "Remotes", "Every remote that was heard, and those you keep"), (Screen::Cars, "Cars", "What the keys of a car send on, and a radio set for them")] {
+                    let fill = if self.screen == screen { p.tint(p.mauve, 0.22) } else { p.mantle };
+                    if ui.add(Button::new(RichText::new(name).font(bold(14.0))).fill(fill).stroke(Stroke::NONE)).on_hover_text(about).clicked() {
+                        self.go_to_screen(screen);
+                    }
                 }
+                ui.separator();
+                if ui.button("Open").on_hover_text("Open a recording").clicked() {
+                    self.choose_files(ui.ctx(), For::Opening);
+                }
+                self.opened(ui, p);
             });
         });
-        if narrow && !(self.docs.is_empty() && self.loads.is_empty()) {
-            ui.add_space(4.0);
-            ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), 32.0), egui::Layout::right_to_left(egui::Align::Center), |ui| self.opened(ui, p));
+    }
+
+    /// The radio among what is open, with the button that starts and stops it: beside it wherever it listens.
+    fn live_tab(&mut self, ui: &mut Ui, p: &Palette, narrow: bool) {
+        let on = self.screen.is_live();
+        let several = self.radios.several();
+        let u = self.radios.front();
+        let words = match (narrow, several, u.radio.hops()) {
+            (true, ..) => "Live".to_string(),
+            (_, true, _) => format!("Live, {} radios", self.radios.all.len()),
+            (_, _, true) => "Live, hopping".to_string(),
+            _ => format!("Live, {}", u.radio.place()),
+        };
+        let state = if self.radios.is_listening() { crate::radio::State::On } else { u.state() };
+        let button = Button::new(RichText::new(format!("     {words}")).font(bold(14.0))).fill(if on { p.tint(p.mauve, 0.22) } else { p.base }).stroke(Stroke::NONE);
+        let tab = ui.add(button);
+        tab.widget_info(|| WidgetInfo::selected(egui::Role::Button, true, on, "Live"));
+        receiver::light(ui, p, tab.rect.left_center() + egui::vec2(15.0, 0.0), state);
+        if tab.on_hover_text("What the radio hears").clicked() {
+            self.screen = self.looks.0;
+        }
+        if on {
+            receiver::start_stop(ui, &mut self.radios, p);
+        } else if self.radios.is_listening() && ui.add(Button::new("Stop").stroke(Stroke::new(1.0, p.mauve))).on_hover_text("The radio is listening").clicked() {
+            self.radios.toggle(true);
         }
     }
 
-    /// The open recordings, however many there are, in the room that is left, and what is being read.
+    /// The second line: the ways to look at what is in front, and, of a recording, the press all of them are about.
+    fn views(&mut self, ui: &mut Ui, p: &Palette) {
+        let views: &[(Screen, &str)] = if self.screen.is_live() { &LIVE } else { &RECORDING };
+        ui.horizontal(|ui| {
+            egui::Frame::new().fill(p.crust).corner_radius(10.0).inner_margin(3.0).show(ui, |ui| {
+                ui.spacing_mut().item_spacing.x = 2.0;
+                if ui.available_width() < NARROW {
+                    ui.spacing_mut().button_padding.x = 9.0;
+                }
+                for (n, (screen, name)) in views.iter().enumerate() {
+                    let on = self.screen == *screen;
+                    let view = ui.add(Button::new(RichText::new(*name).font(bold(14.0))).fill(if on { p.surface0 } else { p.crust }).stroke(Stroke::NONE));
+                    view.widget_info(|| WidgetInfo::selected(egui::Role::Button, true, on, *name));
+                    if view.on_hover_text(keys::of_view(ui.ctx(), n)).clicked() {
+                        self.screen = *screen;
+                    }
+                }
+            });
+            if let Some(doc) = self.docs.get_mut(self.active).filter(|d| self.screen.is_opened() && d.rec.kind != Kind::Key && !d.is_silent()) {
+                ui.add_space(6.0);
+                match strip::show(ui, doc, p) {
+                    Some(strip::Go::Name(from)) => self.name_presses(from, ui.ctx()),
+                    Some(strip::Go::Compare) => self.screen = Screen::Capture,
+                    None => {}
+                }
+            }
+        });
+    }
+
+    /// The keys that work everywhere, but for while a window asks for something.
+    fn shortcuts(&mut self, ctx: &Context) {
+        if self.keeping.is_some() || self.making.is_some() || self.naming.is_some() || self.news.is_open() || self.keys_shown {
+            return;
+        }
+        match keys::pressed(ctx) {
+            Some(keys::Go::Open) => self.choose_files(ctx, For::Opening),
+            Some(keys::Go::Close) if self.screen.is_opened() && !self.docs.is_empty() => self.close(self.active),
+            Some(keys::Go::Live) => self.screen = self.looks.0,
+            Some(keys::Go::Recording(on)) if !self.docs.is_empty() => {
+                let n = self.docs.len();
+                // From elsewhere it goes to the one that was in front.
+                if self.screen.is_opened() {
+                    self.active = (self.active + if on { 1 } else { n - 1 }) % n;
+                }
+                (self.reveal, self.screen) = (true, self.looks.1);
+            }
+            Some(keys::Go::View(n)) => {
+                let views: &[(Screen, &str)] = if self.screen.is_live() { &LIVE } else { &RECORDING };
+                if let Some((screen, _)) = views.get(n).filter(|(s, _)| s.is_live() || !self.docs.is_empty()) {
+                    self.screen = *screen;
+                }
+            }
+            Some(keys::Go::List) => self.keys_shown = true,
+            _ => {}
+        }
+    }
+
+    /// Set the radio in front to these frequencies, for the keys of a car, and listen.
+    fn listen_for(&mut self, hz: &[u32], of: &str) {
+        let radio = &mut self.radios.front_mut().radio;
+        let hops = radio.choice().is_none_or(|c| c.can_hop());
+        // A radio that hears one frequency at a time is set to the first of them.
+        let to = if hops { cars::tunings(hz) } else { hz[..1].to_vec() };
+        let t = &mut radio.tuning;
+        (t.frequency, t.hop, t.demodulation) = (to[0], to.len() > 1, Demodulation::Auto);
+        if to.len() > 1 {
+            t.hop_frequencies = to.clone();
+        }
+        radio.tuned();
+        let on = protocols::frequencies(&to);
+        let how = match (&to[..], hops) {
+            ([_], false) if hz.len() > 1 => format!("on {on}. Its keys send on {}, and this radio hears one of them at a time", protocols::frequencies(hz)),
+            ([_], _) => format!("on {on}"),
+            _ => format!("on {on} in turn"),
+        };
+        if !self.radios.is_listening() {
+            self.radios.toggle(false);
+        }
+        self.screen = self.looks.0;
+        self.tell(format!("Set for {of}: {how}."), None);
+    }
+
+    /// Ask which buttons the presses from the `from`th on were.
+    fn name_presses(&mut self, from: usize, ctx: &Context) {
+        let Some(doc) = self.docs.get_mut(self.active) else { return };
+        if let Some(parts) = doc.parts(ctx) {
+            self.naming = Some((doc.order, Naming::new(from, parts.len())));
+        }
+    }
+
+    /// The open recordings, in the room that is left, and what is being read. All of them are in a list when they have no room.
     fn opened(&mut self, ui: &mut Ui, p: &Palette) {
         for l in &self.loads {
             ui.label(RichText::new(format!("Reading {}", short(&l.name))).color(p.subtext));
-            ui.spinner();
+            ui.add(egui::Spinner::new().size(16.0));
+        }
+        let id = egui::Id::unique("tabs-overflow");
+        let (mut go, mut close) = (None, None);
+        if ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(false) {
+            let all = ui.menu_button(format!("All {}", self.docs.len()), |ui| {
+                ScrollArea::vertical().max_height(420.0).show(ui, |ui| {
+                    for (i, d) in self.docs.iter().enumerate() {
+                        ui.horizontal(|ui| {
+                            if ui.button("×").on_hover_text("Close it").clicked() {
+                                close = Some(i);
+                            }
+                            if ui.selectable_label(i == self.active, &d.rec.name).clicked() {
+                                go = Some(i);
+                            }
+                        });
+                    }
+                });
+            });
+            all.response.on_hover_text("Every open recording");
         }
         ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-            ScrollArea::horizontal().id_salt("open").show(ui, |ui| self.tabs(ui, p));
+            ui.style_mut().always_scroll_the_only_direction = true;
+            let room = ScrollArea::horizontal().id_salt("open").show(ui, |ui| self.tabs(ui, p, &mut go, &mut close));
+            ui.data_mut(|d| d.insert_temp(id, room.content_size.x > room.inner_rect.width() + 1.0));
         });
+        if let Some(i) = go {
+            (self.active, self.reveal) = (i, true);
+            if !self.screen.is_opened() {
+                self.screen = self.looks.1;
+            }
+        }
+        if let Some(i) = close {
+            self.close(i);
+        }
     }
 
     fn go_to_screen(&mut self, screen: Screen) {
-        // With no recording open there is what the radio heard to look at.
-        let (heard, last) = {
-            let s = self.radios.front().radio.shared();
-            let rec = s.air.live.recording();
-            (!rec.bursts.is_empty(), rec.presses.len().checked_sub(1))
-        };
-        if screen == Screen::Remotes {
-            if self.screen != screen {
-                self.bring_remote();
-            }
-        } else if heard && self.docs.is_empty() && !self.screen.is_opened() && screen.is_opened() {
-            self.look_closer(match screen {
-                Screen::Edit => Go::Edit(last),
-                Screen::Capture => last.map_or(Go::Session, Go::Capture),
-                _ => Go::Session,
-            });
+        if screen == Screen::Remotes && self.screen != screen {
+            self.bring_remote();
         }
         self.screen = screen;
     }
 
-    fn tabs(&mut self, ui: &mut Ui, p: &Palette) {
+    fn tabs(&mut self, ui: &mut Ui, p: &Palette, go: &mut Option<usize>, close: &mut Option<usize>) {
         ui.horizontal(|ui| {
-            let mut close = None;
             for i in 0..self.docs.len() {
                 let on = i == self.active && self.screen.is_opened();
                 let name = self.docs[i].rec.name.clone();
-                egui::Frame::new().fill(if on { p.tint(p.mauve, 0.22) } else { p.base }).corner_radius(8.0).show(ui, |ui| {
+                let tab = egui::Frame::new().fill(if on { p.tint(p.mauve, 0.22) } else { p.base }).corner_radius(8.0).show(ui, |ui| {
                     ui.spacing_mut().item_spacing.x = 0.0;
                     let label = Button::new(short(&name)).fill(egui::Color32::TRANSPARENT).stroke(Stroke::NONE);
                     let tab = ui.add(label).on_hover_text(&name);
                     if tab.clicked() {
-                        self.active = i;
-                        if !self.screen.is_opened() {
-                            self.screen = Screen::Session;
-                        }
-                    }
-                    if i == self.active && std::mem::take(&mut self.reveal) {
-                        tab.scroll_to_me(None);
+                        *go = Some(i);
                     }
                     let shut = ui.add(Button::new("×").fill(egui::Color32::TRANSPARENT).stroke(Stroke::NONE));
-                    if shut.accessible_name(format!("Close {name}")).clicked() {
-                        close = Some(i);
+                    if shut.accessible_name(format!("Close {name}")).clicked() || tab.middle_clicked() {
+                        *close = Some(i);
                     }
                 });
-            }
-            if let Some(i) = close {
-                self.close(i);
+                // All of it, with what closes it.
+                if i == self.active && std::mem::take(&mut self.reveal) {
+                    tab.response.scroll_to_me(None);
+                }
             }
         });
     }
@@ -978,26 +1263,92 @@ impl App {
         }
     }
 
-    fn welcome(&mut self, ui: &mut Ui, p: &Palette) {
-        ui.vertical_centered(|ui| {
-            ui.add_space(ui.available_height() * 0.34);
-            ui.label(RichText::new("Open a recording to start").font(bold(26.0)));
-            ui.add_space(6.0);
-            ui.label(RichText::new("A Flipper .sub file, a .fob file of KAT, or an IQ recording (.cs8, .cu8, .cf32, .C8, .C16)").color(p.subtext));
-            ui.add_space(14.0);
-            if theme::primary(ui, p, "Choose a file").clicked() {
-                self.choose_files(ui.ctx(), For::Opening);
+    /// The page the program begins with.
+    fn first(&mut self, ui: &mut Ui, p: &Palette) {
+        let go = CentralPanel::default().frame(egui::Frame::new().fill(p.base)).show(ui, |ui| start::show(ui, &mut self.radios, &self.recent, p)).inner;
+        match go {
+            Some(start::Go::Listen) => {
+                if !self.radios.is_listening() {
+                    self.radios.toggle(true);
+                }
+                self.screen = Screen::Live;
             }
-            if takes_drops() {
-                ui.add_space(6.0);
-                ui.label(RichText::new("or drop one on this window").color(p.subtext));
+            Some(start::Go::Open) => self.choose_files(ui.ctx(), For::Opening),
+            Some(start::Go::Recent(path)) => self.take(&[path]),
+            Some(start::Go::Forget) => self.recent.clear(),
+            Some(start::Go::Example) => {
+                let dir = self.dir.clone().unwrap_or_else(std::env::temp_dir).join("example");
+                match start::write_example(&dir) {
+                    Ok(path) => self.take(&[path]),
+                    Err(e) => self.complain(format!("The example could not be made: {e}")),
+                }
             }
+            Some(start::Go::Cars) => self.go_to_screen(Screen::Cars),
+            Some(start::Go::Remotes) => self.go_to_screen(Screen::Remotes),
+            Some(start::Go::Protocols) => self.go_to_screen(Screen::Protocols),
+            None => {}
+        }
+    }
+
+    /// While the first recording is read.
+    fn reading(&self, ui: &mut Ui, p: &Palette) {
+        CentralPanel::default().frame(egui::Frame::new().fill(p.base)).show(ui, |ui| {
+            ui.vertical_centered(|ui| {
+                ui.add_space(ui.available_height() * 0.38);
+                ui.add(egui::Spinner::new().size(28.0));
+                ui.add_space(8.0);
+                for l in self.loads.iter().take(6) {
+                    ui.label(RichText::new(format!("Reading {}", l.name)).font(bold(16.0)));
+                }
+                ui.label(RichText::new("A long recording takes a while: every decoder looks at all of it.").color(p.subtext));
+            });
         });
     }
 }
 
+/// A recording in which nothing was sent: there is nothing to draw, measure or change. Where the user goes on from there.
+fn silent(ui: &mut Ui, p: &Palette, doc: &mut Doc) -> Option<Screen> {
+    let mut go = None;
+    CentralPanel::default().frame(egui::Frame::new().fill(p.base)).show(ui, |ui| {
+        let side = ((ui.available_width() - 620.0) / 2.0).max(24.0);
+        ui.add_space(ui.available_height() * 0.2);
+        ui.horizontal_top(|ui| {
+            ui.add_space(side);
+            ui.vertical(|ui| {
+                ui.set_max_width(620.0);
+                ui.label(RichText::new("Nothing was sent in this recording").font(bold(26.0)));
+                let quiet = |ui: &mut Ui, t: String| ui.add(egui::Label::new(RichText::new(t).color(p.subtext)).wrap());
+                quiet(ui, format!("It holds {} of noise around {:.3} MHz. No signal stands out from it.", length(doc.total()), f64::from(doc.rec.frequency) / 1e6));
+                // Read with a wrong rate, everything looks like noise.
+                if matches!(&doc.rec.kind, Kind::Iq(i) if !(i.centre_stated && i.rate_stated)) {
+                    ui.add_space(4.0);
+                    session::settings(ui, doc, p);
+                }
+                ui.add_space(6.0);
+                ui.label(RichText::new("If you pressed a button meanwhile").font(bold(14.0)));
+                for words in [
+                    "Start the recording first, and hold the remote close to the antenna when you press.",
+                    "It may send on another frequency. Car keys mostly use 315 MHz in North America and Japan, and 433.92 MHz elsewhere. Hop over frequencies, on Live, listens on several in turn.",
+                ] {
+                    quiet(ui, words.to_string());
+                }
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    if matches!(doc.rec.kind, Kind::Iq(_)) && theme::primary(ui, p, "See its spectrum").clicked() {
+                        go = Some(Screen::Session);
+                    }
+                    if ui.button("Listen again").clicked() {
+                        go = Some(Screen::Live);
+                    }
+                });
+            });
+        });
+    });
+    go
+}
+
 /// Whether the window hears of files dropped on it: its library does not under Wayland.
-fn takes_drops() -> bool {
+pub fn takes_drops() -> bool {
     !(cfg!(target_os = "linux") && std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty()))
 }
 
@@ -1036,11 +1387,16 @@ pub fn icon() -> egui::IconData {
     egui::IconData { rgba, width: SIDE as u32, height: SIDE as u32 }
 }
 
-fn logo(ui: &mut Ui, p: &Palette) {
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(26.0, 16.0), Sense::hover());
-    let points = MARK.iter().map(|&(x, y)| rect.min + egui::vec2(x, y)).collect::<Vec<Pos2>>();
+/// The mark and the name, which lead to the start page.
+fn logo(ui: &mut Ui, p: &Palette) -> egui::Response {
+    let name = ui.painter().layout_no_wrap("KAT".into(), bold(17.0), p.text);
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(36.0 + name.size().x + 4.0, 30.0), Sense::click());
+    response.widget_info(|| WidgetInfo::labeled(egui::Role::Button, true, "Start page"));
+    let mark = rect.left_center() - egui::vec2(0.0, 8.0);
+    let points = MARK.iter().map(|&(x, y)| mark + egui::vec2(x, y)).collect::<Vec<Pos2>>();
     ui.painter().add(Shape::line(points, Stroke::new(2.4, p.mauve)));
-    ui.label(RichText::new("KAT").font(bold(17.0)));
+    ui.painter().galley(Pos2::new(rect.left() + 36.0, rect.center().y - name.size().y / 2.0), name, p.text);
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 impl eframe::App for App {
@@ -1053,6 +1409,7 @@ impl eframe::App for App {
         self.save_library(false);
         self.hear_from_radios();
         self.poll_recovery(ctx);
+        self.paper_is_ready(ctx);
         if let Some(e) = self.news.arrivals() {
             self.complain(e);
         }
@@ -1069,36 +1426,41 @@ impl eframe::App for App {
 
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         let p = self.flavour.palette();
-        Panel::top("bar").frame(egui::Frame::new().fill(p.mantle).inner_margin(Margin::symmetric(16, 9))).show(ui, |ui| self.bar(ui, p));
-        if !self.told.is_empty() {
-            let color = if self.told.iter().any(|t| t.bad) { p.red } else { p.green };
-            Panel::top("told").frame(egui::Frame::new().fill(p.tint(color, 0.2)).inner_margin(Margin::symmetric(16, 8))).show(ui, |ui| {
-                let mut done = None;
-                for (i, t) in self.told.iter().enumerate() {
-                    ui.horizontal(|ui| {
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.button("Dismiss").clicked() {
-                                done = Some(i);
-                            }
-                            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| ui.add(egui::Label::new(&t.text).wrap()));
-                        });
-                    });
-                }
-                if let Some(i) = done {
-                    self.told.remove(i);
-                }
-            });
+        self.shortcuts(ui.ctx());
+        if self.keys_shown {
+            self.keys_shown = !keys::list(ui.ctx(), p);
         }
+        // The last recording was closed, or none opened.
+        if self.screen.is_opened() && self.docs.is_empty() && self.loads.is_empty() {
+            self.screen = if self.radios.is_listening() { Screen::Live } else { Screen::Start };
+        }
+        Panel::top("bar").frame(egui::Frame::new().fill(p.mantle).inner_margin(Margin::symmetric(16, 8))).show(ui, |ui| self.bar(ui, p));
+        if self.screen.is_live() {
+            self.looks.0 = self.screen;
+        }
+        if self.screen.is_opened() {
+            self.looks.1 = self.screen;
+        }
+        if self.screen.is_live() || self.screen.is_opened() && !self.docs.is_empty() {
+            Panel::top("views").frame(egui::Frame::new().fill(p.mantle).inner_margin(Margin { left: 16, right: 16, top: 6, bottom: 7 })).show(ui, |ui| self.views(ui, p));
+        }
+        self.lines(ui, p);
         self.recovering(ui, p);
         self.news.line(ui, p);
         self.news.window(ui.ctx(), p);
         let (screen, flavour) = (self.screen, self.flavour);
-        if screen.is_live() {
+        if screen.is_live() || screen == Screen::Start {
             if !self.left.is_empty() && self.recordings.is_some() {
                 self.offer_what_is_left(ui, p);
             }
-            let into = self.recordings.clone();
             self.radios.find();
+        }
+        if screen == Screen::Start {
+            self.first(ui, p);
+            return;
+        }
+        if screen.is_live() {
+            let into = self.recordings.clone();
             if ui.input(|i| i.key_pressed(egui::Key::Space)) && ui.memory(|m| m.focused().is_none()) && !self.news.is_open() {
                 self.radios.toggle(false);
             }
@@ -1110,8 +1472,11 @@ impl eframe::App for App {
                 Screen::Live => live::show(ui, &mut self.radios, &self.library, p, flavour, into.as_ref()),
                 _ => waterfall::show(ui, &mut self.radios, p, flavour, into.as_ref()),
             };
-            if let Some(go) = go {
-                self.look_closer(go);
+            match go {
+                Some(Go::Clear) => self.clear_heard(),
+                Some(Go::Cars) => self.go_to_screen(Screen::Cars),
+                Some(go) => self.look_closer(go),
+                None => {}
             }
             return;
         }
@@ -1125,19 +1490,55 @@ impl eframe::App for App {
                 });
             });
         }
+        if screen.is_opened() && self.docs.is_empty() {
+            self.reading(ui, p);
+            return;
+        }
         let (mut go, mut onward, mut from_edit, mut from_remotes, mut from_capture) = (None, None, None, None, None);
+        // Waveform compares a press with those of the other recordings.
+        let active = self.active;
+        let others: Vec<versus::Shelf> = match screen {
+            Screen::Capture => self.docs.iter_mut().enumerate().filter(|(i, d)| *i != active && d.rec.kind != Kind::Key).filter_map(|(_, d)| d.shelf(ui.ctx())).collect(),
+            _ => Vec::new(),
+        };
         match self.docs.get_mut(self.active) {
             _ if screen == Screen::Remotes => from_remotes = remotes::show(ui, &mut self.library, &mut self.desk, &self.codes, p),
             _ if screen == Screen::Protocols => {
-                if let Some(protocols::Go::Remote(key)) = protocols::show(ui, &mut self.shelf, &self.library, p) {
-                    self.desk.choose(key, None);
-                    self.screen = Screen::Remotes;
+                match protocols::show(ui, &mut self.shelf, &self.library, p) {
+                    Some(protocols::Go::Remote(key)) => {
+                        self.desk.choose(key, None);
+                        self.screen = Screen::Remotes;
+                    }
+                    Some(protocols::Go::Cars) => self.screen = Screen::Cars,
+                    None => {}
                 }
             }
-            _ if screen == Screen::Settings => settings::show(ui, &mut self.keys, &mut self.news, p),
+            _ if screen == Screen::Cars => {
+                let records = self.radios.front().radio.shared().recording.is_some();
+                let why_not = records.then_some("Stop recording first. A recording has one frequency");
+                match cars::show(ui, &mut self.garage, &self.library, p, why_not) {
+                    Some(cars::Go::Listen { hz, of }) => self.listen_for(&hz, &of),
+                    Some(cars::Go::Protocol(name)) => self.show_protocol(&name),
+                    Some(cars::Go::Read(page)) => {
+                        self.shelf.read(page);
+                        self.screen = Screen::Protocols;
+                    }
+                    Some(cars::Go::Remote(key)) => {
+                        self.desk.choose(key, None);
+                        self.screen = Screen::Remotes;
+                    }
+                    None => {}
+                }
+            }
+            _ if screen == Screen::Settings => self.keys_shown |= settings::show(ui, &mut self.keys, &mut self.news, p),
+            Some(doc) if screen != Screen::Session && doc.is_silent() => {
+                if let Some(to) = silent(ui, p, doc) {
+                    self.screen = to;
+                }
+            }
             Some(doc) => match screen {
-                Screen::Capture | Screen::Live | Screen::Waterfall | Screen::Remotes | Screen::Protocols | Screen::Settings => {
-                    from_capture = capture::show(ui, doc, &self.library, p, self.recordings.is_some());
+                Screen::Capture | Screen::Start | Screen::Live | Screen::Waterfall | Screen::Cars | Screen::Remotes | Screen::Protocols | Screen::Settings => {
+                    from_capture = capture::show(ui, doc, &others, &self.library, p, self.recordings.is_some());
                 }
                 Screen::Analysis => go = analysis::show(ui, doc, p, &mut self.hidden),
                 Screen::Reverse => onward = reverse::show(ui, doc, p, flavour, &mut self.picture),
@@ -1145,31 +1546,26 @@ impl eframe::App for App {
                     let with = self.radios.sender();
                     from_edit = edit::show(ui, doc, &mut self.radios.all[with].radio, &mut self.codes, p, self.recordings.is_some());
                 }
-                Screen::Session => {
-                    if session::show(ui, doc, p, flavour) {
-                        self.screen = Screen::Capture;
-                    }
-                }
+                Screen::Session => match session::show(ui, doc, &self.library, p, flavour, self.recordings.is_some() && self.paper.is_none()) {
+                    Some(session::Go::Closer) => self.screen = Screen::Capture,
+                    Some(session::Go::Report) => self.make_report(ui.ctx()),
+                    None => {}
+                },
             },
-            None => {
-                CentralPanel::default().frame(egui::Frame::new().fill(p.base)).show(ui, |ui| self.welcome(ui, p));
-            }
+            None => {}
         }
         match from_capture {
-            Some(capture::Go::Edit) => self.screen = Screen::Edit,
+            Some(capture::Go::See(screen)) => self.screen = screen,
             Some(capture::Go::Save) => self.keep_press(ui.ctx()),
             Some(capture::Go::Protocol(name)) => self.show_protocol(&name),
+            Some(capture::Go::Name(from)) => self.name_presses(from, ui.ctx()),
             None => {}
         }
         match go {
-            Some(analysis::Go::Waveform) => self.screen = Screen::Capture,
-            Some(analysis::Go::Reverse) => self.screen = Screen::Reverse,
             Some(analysis::Go::Report) => self.save_report(ui.ctx()),
             None => {}
         }
         match onward {
-            Some(reverse::Go::Analysis) => self.screen = Screen::Analysis,
-            Some(reverse::Go::Edit) => self.screen = Screen::Edit,
             Some(reverse::Go::Waveform(us)) => {
                 if let Some(doc) = self.docs.get_mut(self.active) {
                     doc.show_place(us as f64);
@@ -1210,8 +1606,15 @@ impl eframe::App for App {
             match keeping.show(ui.ctx(), p, &into, &mut self.library) {
                 None => self.keeping = Some(keeping),
                 Some(Ok(Done::Closed)) => {}
-                Some(Ok(Done::Saved(path))) => self.told.push(Note { text: format!("Saved to {}", path.display()), bad: false }),
+                Some(Ok(Done::Saved(path))) => self.tell_where("Saved to", &path),
                 Some(Err(e)) => self.complain(e),
+            }
+        }
+        if let Some((order, mut naming)) = self.naming.take() {
+            match (naming.show(ui.ctx(), p), self.docs.iter_mut().find(|d| d.order == order)) {
+                (None, Some(_)) => self.naming = Some((order, naming)),
+                (Some(naming::Done::Named(from, names)), Some(doc)) => doc.name_parts(from, &names),
+                _ => {}
             }
         }
         if let (Some(mut making), Some(into)) = (self.making.take(), self.recordings.clone()) {
@@ -1237,6 +1640,12 @@ impl eframe::App for App {
         self.hear_from_radios();
         if let Some(dir) = &self.dir {
             self.radios.keep(&dir.join("heard"), true);
+        }
+        // What was cleared and nobody had back.
+        for t in &self.told {
+            if let Some(Act::Back(files)) = &t.act {
+                files.iter().for_each(|f| drop(std::fs::remove_file(f)));
+            }
         }
         self.save_notes(true);
         self.save_library(true);

@@ -1,12 +1,14 @@
-//! The Session screen: a whole recording laid out in time, with its spectrum, bursts, remotes and
-//! notes in lanes, a range to measure, and every press in a list.
+//! Overview: a whole recording laid out in time, with its spectrum, bursts, remotes and notes in lanes, a range to measure,
+//! every press in a list, and what it all is, in words.
 
 use crate::doc::{Doc, Spectrum};
 use crate::lanes::{self, NAMES, RULER};
+use crate::library::Library;
 use crate::notes::Mark;
+use crate::story;
 use crate::theme::{self, body as text, bold, card, facts, mono, mono_bold, warning, Flavour, Palette};
 use crate::time::{length, seconds, View};
-use crate::{capture, wave};
+use crate::{capture, wave, words};
 use eframe::egui::{self, Align2, Button, CentralPanel, CursorIcon, Margin, Panel, Pos2, Rect, RichText, ScrollArea, Sense, Stroke, StrokeKind, Ui};
 use kat_core::recording::{IqSettings, Kind, Recording};
 
@@ -15,35 +17,58 @@ const REMOTE: f32 = 46.0;
 const LEVEL: f32 = 52.0;
 /// At most this many remotes get a lane of their own.
 const REMOTES: usize = 4;
-/// Room for the measurements and the list under the lanes.
+/// Room for the cards under the lanes; the words take more of it than the list and the figures.
 const BELOW: f32 = 300.0;
+const WORDS: f32 = 362.0;
+/// With this much room there are three cards beside each other, the words among them.
+const THREE: f32 = 900.0;
 
-/// Whether a press was double-clicked, to be seen in Capture.
-pub fn show(ui: &mut Ui, doc: &mut Doc, p: &Palette, flavour: Flavour) -> bool {
-    let mut closer = false;
+/// What a button of the screen leads to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Go {
+    /// A press was double-clicked, to be seen up close.
+    Closer,
+    /// Write a report on the recording.
+    Report,
+}
+
+/// `saves`: there is a folder for a report.
+pub fn show(ui: &mut Ui, doc: &mut Doc, library: &Library, p: &Palette, flavour: Flavour, saves: bool) -> Option<Go> {
+    let (mut closer, mut report) = (false, false);
     play(ui, doc);
     Panel::right("session-side")
         .exact_size(292.0)
         .resizable(false)
         .frame(egui::Frame::new().fill(p.mantle).inner_margin(Margin::same(16)))
-        .show(ui, |ui| side(ui, doc, p));
+        .show(ui, |ui| side(ui, doc, library, p));
     CentralPanel::default().frame(egui::Frame::new().fill(p.base)).show(ui, |ui| {
         if doc.rec.kind == Kind::Key {
             capture::saved_key(ui, doc, p);
             return;
         }
         ui.spacing_mut().item_spacing.y = 0.0;
-        tools(ui, doc, p);
-        closer = lanes(ui, doc, p, flavour);
+        report = tools(ui, doc, p, saves);
+        closer = lanes(ui, doc, library, p, flavour);
         egui::Frame::new().inner_margin(Margin { left: 16, right: 16, top: 14, bottom: 14 }).show(ui, |ui| {
-            let height = ui.available_height();
-            ui.columns(2, |c| {
-                card(&mut c[0], p, height, |ui| measured(ui, doc, p));
-                card(&mut c[1], p, height, |ui| events(ui, doc, p));
+            let (height, three) = (ui.available_height(), ui.available_width() >= THREE);
+            ui.spacing_mut().item_spacing.x = 12.0;
+            // The words need the most room, the figures the least.
+            let shares: &[f32] = if three { &[0.42, 0.31, 0.27] } else { &[0.0, 0.5, 0.5] };
+            let room = ui.available_width() - 12.0 * if three { 2.0 } else { 1.0 };
+            ui.horizontal_top(|ui| {
+                for (k, share) in shares.iter().enumerate().filter(|(_, share)| **share > 0.0) {
+                    ui.allocate_ui(egui::vec2(room * share, height), |ui| {
+                        card(ui, p, height, |ui| match k {
+                            0 => in_words(ui, doc, library, p),
+                            1 => events(ui, doc, p),
+                            _ => measured(ui, doc, p),
+                        });
+                    });
+                }
             });
         });
     });
-    closer
+    if report { Some(Go::Report) } else { closer.then_some(Go::Closer) }
 }
 
 /// Move the play position on while playing.
@@ -51,20 +76,23 @@ fn play(ui: &Ui, doc: &mut Doc) {
     if !doc.playing {
         return;
     }
-    doc.head += f64::from(ui.input(|i| i.stable_dt).min(0.2)) * 1e6 * doc.speed;
-    if doc.head >= doc.total() {
-        doc.head = doc.total();
+    let head = doc.head + f64::from(ui.input(|i| i.stable_dt).min(0.2)) * 1e6 * doc.speed;
+    if head >= doc.total() {
         doc.playing = false;
     }
+    // The press it passes is the one that is looked at.
+    doc.look_near(head.min(doc.total()));
     ui.ctx().request_repaint();
 }
 
-fn tools(ui: &mut Ui, doc: &mut Doc, p: &Palette) {
+/// The row over the lanes; whether a report is asked for.
+fn tools(ui: &mut Ui, doc: &mut Doc, p: &Palette, saves: bool) -> bool {
+    let mut report = false;
     egui::Frame::new().inner_margin(Margin::symmetric(16, 10)).show(ui, |ui| {
         ui.spacing_mut().item_spacing.y = 6.0;
         ui.horizontal_wrapped(|ui| {
             let label = if doc.playing { "Pause" } else { "Play" };
-            if ui.add(Button::new(RichText::new(label).font(bold(14.0))).min_size(egui::vec2(72.0, 0.0))).clicked() {
+            if ui.add(Button::new(RichText::new(label).font(bold(14.0))).min_size(egui::vec2(72.0, 0.0))).on_hover_text("Go through the recording as it was sent, press by press. There is no sound").clicked() {
                 doc.playing = !doc.playing;
                 if doc.playing && doc.head >= doc.total() {
                     doc.head = 0.0;
@@ -98,18 +126,21 @@ fn tools(ui: &mut Ui, doc: &mut Doc, p: &Palette) {
                     doc.mark = None;
                 }
             }
+            report = ui.add_enabled(saves, Button::new("Create report")).on_hover_text("A page with pictures that any browser shows and prints: what is in this recording, every remote taken apart, and every press").clicked();
             lanes::at_the_end(ui, p, &format!("{} of {}", seconds(doc.head), seconds(doc.total())));
         });
     });
+    report
 }
 
-fn lanes(ui: &mut Ui, doc: &mut Doc, p: &Palette, flavour: Flavour) -> bool {
+fn lanes(ui: &mut Ui, doc: &mut Doc, library: &Library, p: &Palette, flavour: Flavour) -> bool {
     let remotes = doc.rec.remotes();
     let shown = &remotes[..remotes.len().min(REMOTES)];
     let iq = matches!(doc.rec.kind, Kind::Iq(_));
     let level = if iq { LEVEL } else { 0.0 };
     let fixed = RULER + level + BURSTS * 2.0 + REMOTE * shown.len() as f32;
-    let main = (ui.available_height() - BELOW - fixed).clamp(110.0, 420.0);
+    let below = if ui.available_width() - 32.0 >= THREE { WORDS } else { BELOW };
+    let main = (ui.available_height() - below - fixed).clamp(110.0, 420.0);
     let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), fixed + main), Sense::hover());
     let body = Rect::from_min_max(Pos2::new(rect.left() + NAMES, rect.top()), rect.max);
     let view = View::all(doc.total());
@@ -131,7 +162,8 @@ fn lanes(ui: &mut Ui, doc: &mut Doc, p: &Palette, flavour: Flavour) -> bool {
         doc.range = (at(from.x).min(at(to.x)), at(from.x).max(at(to.x)));
     } else if response.clicked() {
         if let Some(at) = response.interact_pointer_pos() {
-            doc.head = view.time(at.x, body).clamp(0.0, doc.total());
+            let us = view.time(at.x, body).clamp(0.0, doc.total());
+            doc.look_near(us);
         }
     }
 
@@ -143,6 +175,11 @@ fn lanes(ui: &mut Ui, doc: &mut Doc, p: &Palette, flavour: Flavour) -> bool {
     lanes::name(&painter, p, picture, if iq { "Spectrum" } else { "Carrier" }, if iq { "MHz" } else { "" });
     lanes::name(&painter, p, bursts, "Bursts", "");
     lanes::name(&painter, p, marks, "Notes", "");
+    for (lane, term) in [(Some(picture), if iq { "Spectrum" } else { "Carrier" }), (loud, "Level"), (Some(bursts), "Bursts")] {
+        if let Some(lane) = lane {
+            words::explain_at(ui, lanes::name_at(lane), term);
+        }
+    }
     let draw = painter.with_clip_rect(body.intersect(ui.clip_rect()));
     let inside = |r: Rect| Rect::from_x_y_ranges(body.x_range(), r.y_range());
     if let Kind::Iq(info) = &doc.rec.clone().kind {
@@ -181,12 +218,17 @@ fn lanes(ui: &mut Ui, doc: &mut Doc, p: &Palette, flavour: Flavour) -> bool {
             draw.vline(x, body.y_range(), Stroke::new(2.0, p.mauve));
         }
     }
-    let at_head = doc.rec.presses.iter().rposition(|q| q.start_us as f64 <= doc.head + 1.0);
+    let chosen = doc.part(ui.ctx()).and_then(|part| part.press);
     let (mut go, mut closer) = (None, false);
     for ((protocol, number, presses), r) in shown.iter().zip(&rows) {
-        let who = number.clone().unwrap_or_else(|| protocol.clone());
-        painter.text(Pos2::new(rect.left() + 16.0, r.center().y), Align2::LEFT_CENTER, who, mono_bold(13.0), p.text);
-        if let Some(pick) = lanes::presses(ui, &draw, p, &doc.rec, presses, &view, body, *r, at_head) {
+        let place = Pos2::new(rect.left() + 16.0, r.center().y);
+        // By its name where it has one, cut where the lane begins.
+        let names = painter.with_clip_rect(Rect::from_min_max(r.min, Pos2::new(body.left() - 6.0, r.bottom())));
+        match library.name_of(protocol, number.as_deref(), doc.id()) {
+            Some(name) => names.text(place, Align2::LEFT_CENTER, name, bold(13.0), p.text),
+            None => names.text(place, Align2::LEFT_CENTER, number.as_ref().unwrap_or(protocol), mono_bold(13.0), p.text),
+        };
+        if let Some(pick) = lanes::presses(ui, &draw, p, &doc.rec, presses, &view, body, *r, chosen) {
             go = Some(pick.press);
             closer |= pick.twice;
         }
@@ -280,12 +322,12 @@ fn events(ui: &mut Ui, doc: &mut Doc, p: &Palette) {
         ui.label(RichText::new("None of KAT's decoders reads this recording.").color(p.subtext));
         return;
     }
-    let at_head = doc.rec.presses.iter().rposition(|q| q.start_us as f64 <= doc.head + 1.0);
+    let chosen = doc.part(ui.ctx()).and_then(|part| part.press);
     let mut go = None;
-    ScrollArea::vertical().id_salt("events").auto_shrink([false, false]).show(ui, |ui| {
-        ui.spacing_mut().item_spacing.y = 2.0;
-        for i in 0..doc.rec.presses.len() {
-            if capture::row(ui, doc, p, i, at_head == Some(i)) {
+    ui.spacing_mut().item_spacing.y = 2.0;
+    ScrollArea::vertical().id_salt("events").auto_shrink([false, false]).show_rows(ui, 32.0, doc.rec.presses.len(), |ui, shown| {
+        for i in shown {
+            if capture::row(ui, doc, p, i, chosen == Some(i)) {
                 go = Some(i);
             }
         }
@@ -343,7 +385,27 @@ fn parse_settings(mhz: &str, ksps: &str) -> Option<IqSettings> {
     ((1e6..=4.2e9).contains(&centre) && IqSettings::RATES.contains(&set.sample_rate)).then_some(set)
 }
 
-fn side(ui: &mut Ui, doc: &mut Doc, p: &Palette) {
+/// What it is, in words.
+fn in_words(ui: &mut Ui, doc: &mut Doc, library: &Library, p: &Palette) {
+    let of = doc.part(ui.ctx()).and_then(|part| part.press).and_then(|i| doc.rec.press_frame(i)).map(|f| (f.protocol.clone(), f.remote()));
+    let known = of.as_ref().and_then(|(protocol, number)| library.place(protocol, number.as_deref(), doc.id())).and_then(|i| library.remotes.get(i));
+    let car = known.map(|r| r.car.title()).filter(|c| !c.is_empty());
+    let title = match (&of, known.map(|r| r.name.trim()).filter(|n| !n.is_empty())) {
+        (_, Some(name)) => name.to_string(),
+        (Some((protocol, number)), None) => format!("{protocol} {}", number.as_deref().unwrap_or_default()).trim().to_string(),
+        _ => "In words".to_string(),
+    };
+    ui.label(RichText::new(title).font(bold(16.0)));
+    let told = story::now(ui, doc, car.as_deref());
+    ScrollArea::vertical().id_salt("in-words").auto_shrink([false, false]).show(ui, |ui| {
+        if told.is_empty() {
+            ui.add(egui::Label::new(RichText::new(if doc.is_silent() { "Nothing was sent in this recording: there is only noise." } else { "Nothing here stands out from the noise, as far as KAT can tell." }).color(p.subtext)).wrap());
+        }
+        story::show(ui, p, &told);
+    });
+}
+
+fn side(ui: &mut Ui, doc: &mut Doc, library: &Library, p: &Palette) {
     ui.label(RichText::new("Recording").font(bold(16.0)));
     ui.add(egui::Label::new(RichText::new(&doc.rec.name).font(mono(12.0)).color(p.subtext)).wrap());
     ui.add_space(4.0);
@@ -370,13 +432,30 @@ fn side(ui: &mut Ui, doc: &mut Doc, p: &Palette) {
     settings(ui, doc, p);
     ui.add_space(6.0);
     ui.label(RichText::new("Remotes heard").font(bold(16.0)));
-    for (protocol, number, presses) in doc.rec.remotes() {
-        ui.horizontal(|ui| {
-            ui.label(RichText::new(number.unwrap_or_else(|| "No number".into())).font(mono_bold(13.0)));
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.label(RichText::new(format!("{protocol}, {}", presses.len())).color(p.subtext));
-            });
-        });
+    let on = doc.part(ui.ctx()).and_then(|part| part.press);
+    let mut go = None;
+    ScrollArea::vertical().id_salt("remotes-heard").max_height(196.0).auto_shrink([false, true]).show(ui, |ui| {
+        ui.spacing_mut().item_spacing.y = 2.0;
+        for (protocol, number, presses) in doc.rec.remotes() {
+            let (rect, response) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 46.0), Sense::click());
+            let name = library.name_of(&protocol, number.as_deref(), doc.id());
+            let title = name.map(str::to_string).or(number).unwrap_or_else(|| "No number".into());
+            let chosen = on.is_some_and(|i| presses.contains(&i));
+            response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, chosen, format!("Remote {title}")));
+            let painter = ui.painter_at(rect);
+            if chosen || response.hovered() {
+                painter.rect_filled(rect, 8.0, if chosen { p.surface0 } else { theme::mix(p.surface0, p.mantle, 0.5) });
+            }
+            painter.text(rect.left_top() + egui::vec2(10.0, 14.0), Align2::LEFT_CENTER, title, if name.is_some() { bold(14.0) } else { mono_bold(13.0) }, p.text);
+            let many = if presses.len() == 1 { "1 press".to_string() } else { format!("{} presses", presses.len()) };
+            painter.text(rect.left_top() + egui::vec2(10.0, 32.0), Align2::LEFT_CENTER, format!("{protocol}, {many}"), text(13.0), p.subtext);
+            if response.on_hover_cursor(CursorIcon::PointingHand).on_hover_text("Go to its first press").clicked() {
+                go = presses.first().copied();
+            }
+        }
+    });
+    if let Some(i) = go {
+        doc.go_to(i);
     }
     if doc.rec.presses.is_empty() {
         ui.label(RichText::new("None").color(p.subtext));

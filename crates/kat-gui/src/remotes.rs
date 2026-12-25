@@ -8,7 +8,7 @@ use crate::protocols;
 use crate::theme::{self, body, bold, card, choice, facts, mono, mono_bold, tag, Palette};
 use crate::time::{length, seconds};
 use crate::wave;
-use eframe::egui::{self, Align2, Button, CentralPanel, Color32, Key, Margin, Panel, Pos2, Rect, RichText, ScrollArea, Sense, Stroke, StrokeKind, TextEdit, Ui, WidgetInfo};
+use eframe::egui::{self, Align2, Button, CentralPanel, Key, Margin, Panel, Pos2, Rect, RichText, ScrollArea, Sense, Stroke, StrokeKind, TextEdit, Ui, WidgetInfo};
 use std::path::PathBuf;
 
 /// The panels beside the presses; below this width of the window they are narrower.
@@ -304,12 +304,12 @@ fn header(ui: &mut Ui, library: &mut Library, rows: &Rows, press: usize, i: usiz
     let source = rows.order.get(press).map(|at| &r.sources[at.source]);
     let (mut name, mut keep, mut forget, mut report, mut read_about) = (r.name.clone(), false, false, false, false);
     let mut buttons = |ui: &mut Ui| {
-        report |= theme::primary(ui, p, "Create report").on_hover_text("Everything on this screen, as a text file").clicked();
-        let waveform = ui.add_enabled(source.is_some(), Button::new("Open waveform"));
-        if waveform.on_hover_text("See the chosen press in Capture").clicked() {
+        report |= theme::primary(ui, p, "Create report").on_hover_text("A page with pictures that any browser shows and prints: everything on this screen").clicked();
+        let waveform = ui.add_enabled(source.is_some(), Button::new("Waveform"));
+        if waveform.on_hover_text("See the pulses of the chosen press").clicked() {
             open = Some(false);
         }
-        if ui.add_enabled(source.is_some(), Button::new("Change and send")).on_hover_text("Change the bits of the chosen press, or send it as it is").clicked() {
+        if ui.add_enabled(source.is_some(), Button::new("Edit and send")).on_hover_text("Change the bits of the chosen press, or send this remote's codes").clicked() {
             open = Some(true);
         }
         if kept {
@@ -371,11 +371,9 @@ fn header(ui: &mut Ui, library: &mut Library, rows: &Rows, press: usize, i: usiz
     open
 }
 
-/// The usual buttons have a colour of their own, the others take turns.
-fn color(p: &Palette, name: &str, k: usize) -> Color32 {
-    let name = name.to_lowercase();
-    let own = [("start", p.teal), ("unlock", p.green), ("open", p.green), ("lock", p.blue), ("close", p.blue), ("trunk", p.yellow), ("boot", p.yellow), ("tailgate", p.yellow), ("panic", p.red)];
-    own.into_iter().find(|(word, _)| name.contains(word)).map_or([p.mauve, p.peach, p.teal, p.yellow][k % 4], |(_, c)| c)
+/// Whether these buttons are only numbered: B1, B2.
+pub fn is_numbered(all: &[&crate::tx::Button]) -> bool {
+    all.iter().all(|b| b.label.strip_prefix('B').is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit())))
 }
 
 /// Where a press is from, in words.
@@ -417,7 +415,7 @@ fn ladder(ui: &mut Ui, remote: &Remote, rows: &Rows, chosen: &mut usize, reveal:
                 for k in 0..rows.buttons.len() {
                     let cell = Rect::from_min_size(c.left_top() + egui::vec2(0.0, k as f32 * STEP), egui::vec2(c.width(), CELL));
                     let on = rows.button[i] == k;
-                    painter.rect_filled(cell, 6.0, if on { color(p, &rows.buttons[k], k) } else { p.base });
+                    painter.rect_filled(cell, 6.0, if on { theme::of_button(p, &rows.buttons[k], k) } else { p.base });
                     if on && i == *chosen {
                         painter.rect_stroke(cell, 6.0, Stroke::new(2.0, p.text), StrokeKind::Inside);
                     }
@@ -526,7 +524,15 @@ fn frames(ui: &mut Ui, remote: &Remote, rows: &Rows, chosen: &mut usize, as_bits
                 *chosen = i;
                 twice |= response.double_clicked();
             }
-            response.on_hover_text(from(remote, at));
+            response.context_menu(|ui| {
+                for (words, as_bits) in [("Copy the frame in hex", false), ("Copy its bits", true)] {
+                    if ui.button(words).clicked() {
+                        ui.ctx().copy_text(all(as_bits));
+                        ui.close();
+                    }
+                }
+            });
+            response.on_hover_text(format!("{}\nClick with the right button to copy it", from(remote, at)));
         }
         let head = Rect::from_min_max(seen.min, Pos2::new(seen.right(), seen.top() + HEAD));
         let painter = ui.painter().with_clip_rect(head.expand(1.0).intersect(ui.clip_rect()));

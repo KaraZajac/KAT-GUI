@@ -7,6 +7,7 @@ mod analysis;
 mod app;
 mod bench;
 mod capture;
+mod cars;
 mod codes;
 mod create;
 mod doc;
@@ -14,11 +15,17 @@ mod edit;
 mod fall;
 mod frame;
 mod keep;
+mod keys;
 mod lanes;
+mod last;
+mod layout;
 mod library;
 mod live;
+mod naming;
 mod news;
 mod notes;
+mod pages;
+mod paper;
 mod playback;
 mod protocols;
 mod radio;
@@ -29,15 +36,20 @@ mod remotes;
 mod reverse;
 mod session;
 mod settings;
+mod start;
+mod story;
+mod strip;
 #[cfg(test)]
 mod tests;
 mod theme;
 mod time;
 mod tx;
 mod update;
+mod versus;
 mod waterfall;
 mod wave;
 mod widths;
+mod words;
 
 use eframe::egui;
 use std::path::PathBuf;
@@ -50,9 +62,9 @@ Usage: kat-gui [RECORDING]...
 
 Opens Flipper .sub files, KAT's .fob files, and IQ recordings (.cs8, .cu8,
 .cf32, .C8, .C16).
-Without one it starts with the radio: a HackRF, an RTL-SDR, a Flipper Zero, or
-what SoapySDR drives. A HackRF and a Flipper Zero can send too, from the
-screen Edit.
+Without one it starts with a page that leads to the radio (a HackRF, an RTL-SDR,
+a Flipper Zero, or what SoapySDR drives), to a recording, or to an example. A
+HackRF and a Flipper Zero can send too, from the screen Edit and send.
 
 --play offers an IQ recording beside the radios, and plays it as if one heard it.
 Give it several times to play several recordings at once, each as a radio.

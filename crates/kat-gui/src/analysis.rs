@@ -1,11 +1,12 @@
-//! The Analysis screen: how long the pulses of a press are, how well they keep a clock, what the receiver did
-//! to them, and which protocols send like that. It works the same for a signal nothing reads.
+//! Timing: how long the pulses of a press are, how well they keep a clock, what the receiver did to them, and which protocols
+//! send like that. It works the same for a signal nothing reads.
 
 use crate::capture;
 use crate::doc::{Doc, Study, Subject};
 use crate::theme::{self, bold, card, choice, facts, mono, table, toggle, warning, Palette};
 use crate::time::{length, seconds, ticks, View};
 use crate::widths::Widths;
+use crate::words;
 use eframe::egui::{self, Align2, Button, CentralPanel, Margin, Panel, Pos2, Rect, RichText, ScrollArea, Sense, Shape, Stroke, Ui};
 use kat_core::analysis::clock::Clock;
 use kat_core::analysis::signal::Keying;
@@ -24,8 +25,6 @@ const EVEN_US: f64 = 6.0;
 /// What a button of the screen leads to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Go {
-    Waveform,
-    Reverse,
     Report,
 }
 
@@ -59,7 +58,6 @@ pub fn show(ui: &mut Ui, doc: &mut Doc, p: &Palette, hidden: &mut [bool; 2]) -> 
             capture::saved_key(ui, doc, p);
             return;
         }
-        chips(ui, doc, p, subject);
         match study {
             Some(Some(study)) => cards(ui, doc, p, &study, hidden),
             Some(None) => middle(ui, p, "There are no pulses in this stretch."),
@@ -74,56 +72,13 @@ fn middle(ui: &Ui, p: &Palette, words: &str) {
 }
 
 /// What a part is called: the button that was pressed.
-fn name_of(doc: &Doc, press: Option<usize>) -> String {
-    press.and_then(|i| doc.rec.press_frame(i)).map_or_else(|| "Not read".to_string(), |f| f.button_label())
-}
-
-/// A button for each press and each unread signal, and one for the range selected in Session.
-fn chips(ui: &mut Ui, doc: &mut Doc, p: &Palette, subject: Option<Subject>) {
-    let Some(parts) = doc.parts(ui.ctx()) else { return };
-    let whole = doc.range.0 <= 0.0 && doc.range.1 >= doc.total();
-    egui::Frame::new().inner_margin(Margin { left: 16, right: 16, top: 10, bottom: 4 }).show(ui, |ui| {
-        ScrollArea::horizontal().id_salt("parts").show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
-                let mut chosen = None;
-                let id = ui.scope_id().with("shown");
-                let before = ui.data(|d| d.get_temp::<Option<Subject>>(id)).flatten();
-                for (i, part) in parts.iter().enumerate() {
-                    let on = subject == Some(Subject::Part(i));
-                    let accent = if part.press.is_some() { p.mauve } else { p.peach };
-                    let name = name_of(doc, part.press);
-                    let button = Button::new(RichText::new(&name).font(theme::body(13.0))).fill(if on { p.tint(accent, 0.26) } else { p.base }).stroke(Stroke::new(1.0, if on { accent } else { p.surface1 }));
-                    let counter = part.press.and_then(|i| doc.rec.press_frame(i)).and_then(|f| f.counter()).map_or(String::new(), |c| format!(", counter {c}"));
-                    let response = ui.add(button).on_hover_text(format!("At {}{counter}", seconds(part.start_us as f64)));
-                    let response = response.accessible_name(format!("Analyse {}: {name}", i + 1));
-                    if on && before != subject {
-                        response.scroll_to_me(None);
-                    }
-                    if response.clicked() {
-                        chosen = Some(part.clone());
-                    }
-                }
-                if !whole || parts.is_empty() {
-                    let on = matches!(subject, Some(Subject::Stretch(..)));
-                    let words = if whole { "Whole recording" } else { "Selected range" };
-                    let button = Button::new(RichText::new(words).font(theme::body(13.0))).fill(if on { p.tint(p.teal, 0.26) } else { p.base }).stroke(Stroke::new(1.0, if on { p.teal } else { p.surface1 }));
-                    if ui.add(button).on_hover_text("Drag across the lanes in Session to select another").clicked() {
-                        (doc.stretch, doc.burst) = (true, 0);
-                    }
-                }
-                ui.data_mut(|d| d.insert_temp(id, subject));
-                if let Some(part) = chosen {
-                    doc.look_at(&part);
-                }
-            });
-        });
-    });
+fn name_of(doc: &Doc, study: &Study) -> String {
+    doc.name_of(&study.part)
 }
 
 fn cards(ui: &mut Ui, doc: &mut Doc, p: &Palette, study: &Arc<Study>, hidden: &mut [bool; 2]) {
     let burst = doc.burst.min(study.part.copies.len() - 1);
-    egui::Frame::new().inner_margin(Margin { left: 16, right: 16, top: 6, bottom: 16 }).show(ui, |ui| {
+    egui::Frame::new().inner_margin(Margin { left: 16, right: 16, top: 14, bottom: 16 }).show(ui, |ui| {
         ui.spacing_mut().item_spacing = egui::vec2(14.0, 14.0);
         let (wide, high) = (ui.available_width() >= NARROW, ui.available_height());
         if wide {
@@ -152,7 +107,7 @@ fn cards(ui: &mut Ui, doc: &mut Doc, p: &Palette, study: &Arc<Study>, hidden: &m
 fn heading(ui: &mut Ui, title: &str, end: impl FnOnce(&mut Ui)) {
     ui.horizontal(|ui| {
         ui.set_min_height(32.0);
-        ui.label(RichText::new(title).font(bold(16.0)));
+        words::explain(ui.label(RichText::new(title).font(bold(16.0))), title);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), end);
     });
 }
@@ -326,7 +281,7 @@ fn bursts(ui: &mut Ui, doc: &mut Doc, p: &Palette, study: &Study, burst: usize) 
 }
 
 fn protocols(ui: &mut Ui, doc: &Doc, p: &Palette, study: &Study) {
-    ui.label(RichText::new("Protocols with this timing").font(bold(16.0)));
+    words::explain(ui.label(RichText::new("Protocols with this timing").font(bold(16.0))), "Protocols with this timing");
     let similar = &study.measured.similar;
     if similar.is_empty() {
         ui.add(egui::Label::new(RichText::new("No protocol KAT knows is sent with pulses like these.").color(p.subtext)).wrap());
@@ -375,7 +330,7 @@ fn side(ui: &mut Ui, doc: &mut Doc, p: &Palette, subject: Option<Subject>, study
     let title = match subject {
         Some(Subject::Stretch(..)) if doc.range.0 <= 0.0 && doc.range.1 >= doc.total() => "Whole recording".to_string(),
         Some(Subject::Stretch(from, to)) => format!("{} to {}", seconds(from as f64), seconds(to as f64)),
-        _ => study.map_or(String::new(), |s| name_of(doc, s.part.press)),
+        _ => study.map_or(String::new(), |s| name_of(doc, s)),
     };
     ui.label(RichText::new(title).font(bold(28.0)));
     if let Some(s) = study {
@@ -411,7 +366,7 @@ fn side(ui: &mut Ui, doc: &mut Doc, p: &Palette, subject: Option<Subject>, study
     }
     ui.add_space(4.0);
     let label = ui.label(RichText::new("Notes").font(bold(14.0)));
-    let buttons = 38.0 * 2.0 + 8.0 + 14.0;
+    let buttons = 38.0 + 14.0;
     let size = egui::vec2(ui.available_width(), (ui.available_height() - buttons).max(60.0));
     let edit = egui::TextEdit::multiline(&mut doc.notes.text).hint_text(RichText::new("What stands out?").color(p.subtext)).margin(Margin::same(10));
     if ui.add_sized(size, edit).labelled_by(label.id).changed() {
@@ -419,16 +374,7 @@ fn side(ui: &mut Ui, doc: &mut Doc, p: &Palette, subject: Option<Subject>, study
     }
     let mut go = None;
     ui.with_layout(egui::Layout::top_down_justified(egui::Align::Center), |ui| {
-        ui.columns(2, |c| {
-            if theme::wide(&mut c[0], study.is_some(), Button::new("Waveform"), 38.0).on_hover_text("See its pulses in Capture").clicked() {
-                go = Some(Go::Waveform);
-            }
-            if theme::wide(&mut c[1], study.is_some(), Button::new("Reverse"), 38.0).on_hover_text("Work out its bits").clicked() {
-                go = Some(Go::Reverse);
-            }
-        });
-        let report = Button::new(RichText::new("Create report").font(bold(14.0)).color(p.on_accent)).fill(p.mauve).stroke(Stroke::NONE);
-        if theme::wide(ui, study.is_some(), report, 38.0).on_hover_text("Everything measured here, as a text file").clicked() {
+        if theme::wide(ui, study.is_some(), Button::new("Save the measurements"), 38.0).on_hover_text("Everything measured here, as a text file. The report on Overview is about the whole recording, and has pictures").clicked() {
             go = Some(Go::Report);
         }
     });
@@ -439,7 +385,7 @@ fn side(ui: &mut Ui, doc: &mut Doc, p: &Palette, subject: Option<Subject>, study
 pub fn report(doc: &Doc, study: &Study) -> String {
     let mut out = format!("{}\n{}\n\n", doc.rec.name, "=".repeat(doc.rec.name.chars().count().min(100)));
     let mut line = |name: &str, value: String| out += &format!("{name:<11}{value}\n");
-    line("Signal", name_of(doc, study.part.press));
+    line("Signal", name_of(doc, study));
     if let Some(f) = study.part.press.and_then(|i| doc.rec.press_frame(i)) {
         line("Protocol", f.protocol.clone());
         if let Some(remote) = f.remote() {

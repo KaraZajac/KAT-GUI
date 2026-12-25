@@ -32,14 +32,16 @@ pub fn show(ui: &mut Ui, radios: &mut Radios, library: &Library, p: &Palette, fl
             let u = radios.front();
             let s = u.radio.shared();
             let press = u.sight.press(s.air.live.recording());
-            receiver::heard(ui, p, &s.air, press, s.state, library);
+            receiver::heard(ui, p, &s.air, press, s.state, !s.found.as_ref().is_some_and(Vec::is_empty), library);
         }
         ui.add_space(8.0);
         go = receiver::side(ui, radios, p, into, false);
     });
     CentralPanel::default().frame(egui::Frame::new().fill(p.base)).show(ui, |ui| {
         ui.spacing_mut().item_spacing.y = 0.0;
-        tools(ui, radios, p);
+        if tools(ui, radios, p) {
+            go = Some(Go::Clear);
+        }
         let look = |ui: &mut Ui, u: &mut Unit, high: f32, alone: bool| {
             let Unit { radio, sight, .. } = u;
             let s = radio.shared();
@@ -47,7 +49,9 @@ pub fn show(ui: &mut Ui, radios: &mut Radios, library: &Library, p: &Palette, fl
             let passed = f64::from(ui.input(|i| i.stable_dt).min(0.2));
             let view = sight.time(air, s.state == State::On, passed);
             let sent: Vec<(u64, u64)> = s.sent.iter().map(|s| (s.start_us, s.end_us)).chain(s.sending.iter().map(|(_, _, since)| (air.now_us.saturating_sub(since.elapsed().as_micros() as u64), air.now_us))).collect();
-            let pick = lanes(ui, air, sight, library, p, flavour, &view, s.samples, &sent, high);
+            // (While none was looked for yet there may be one.)
+            let empty = if s.found.as_ref().is_some_and(Vec::is_empty) { "No radio is plugged in" } else { "Press Start to listen" };
+            let pick = lanes(ui, air, sight, library, p, flavour, &view, s.samples, &sent, high, empty);
             if let Some(pick) = &pick {
                 sight.chosen = Some(pick.press);
             }
@@ -105,8 +109,10 @@ fn head(ui: &mut Ui, u: &Unit, on: bool, p: &Palette) -> bool {
     response.clicked()
 }
 
-fn tools(ui: &mut Ui, radios: &mut Radios, p: &Palette) {
-    egui::Frame::new().inner_margin(Margin::symmetric(16, 10)).show(ui, |ui| {
+/// The buttons over the lanes. Whether what was heard is to be forgotten.
+fn tools(ui: &mut Ui, radios: &mut Radios, p: &Palette) -> bool {
+    let mut clear = false;
+    egui::Frame::new().inner_margin(Margin::symmetric(16, 9)).show(ui, |ui| {
         ui.spacing_mut().item_spacing.y = 6.0;
         ui.horizontal_wrapped(|ui| {
             if !radios.several() {
@@ -128,25 +134,22 @@ fn tools(ui: &mut Ui, radios: &mut Radios, p: &Palette) {
                 wanted = Some(WINDOWS[at - 1]);
             }
             let latest = ui.button("Latest press").on_hover_text("Follow what comes in").clicked();
-            let clear = ui.button("Clear").on_hover_text("Forget everything heard so far").clicked();
+            let any = radios.all.iter().any(|u| u.radio.shared().air.now_us > 0);
+            clear = ui.add_enabled(any, Button::new("Clear")).on_hover_text("Begin anew. What was heard so far can be had back").clicked();
             for u in &mut radios.all {
                 u.sight.window = wanted.unwrap_or(window);
                 if latest {
                     u.sight.chosen = None;
                 }
-                if clear {
-                    u.radio.clear();
-                    u.sight.forget();
-                    u.is_done_with();
-                }
             }
             lanes::at_the_end(ui, p, &format!("last {window:.0} s"));
         });
     });
+    clear
 }
 
 #[allow(clippy::too_many_arguments)]
-fn lanes(ui: &mut Ui, air: &Air, sight: &mut Sight, library: &Library, p: &Palette, flavour: Flavour, view: &View, samples: bool, sent: &[(u64, u64)], high: f32) -> Option<Pick> {
+fn lanes(ui: &mut Ui, air: &Air, sight: &mut Sight, library: &Library, p: &Palette, flavour: Flavour, view: &View, samples: bool, sent: &[(u64, u64)], high: f32, empty: &str) -> Option<Pick> {
     let rec = air.live.recording();
     // The remotes heard within the time on screen, the latest first; a remote's lane stays while it is there.
     let mut remotes: Vec<_> = rec.remotes().into_iter().filter(|r| r.2.last().is_some_and(|&i| rec.presses[i].end_us as f64 > view.start)).collect();
@@ -179,6 +182,11 @@ fn lanes(ui: &mut Ui, air: &Air, sight: &mut Sight, library: &Library, p: &Palet
     let draw = painter.with_clip_rect(body.intersect(ui.clip_rect()));
     let inside = |r: Rect| Rect::from_x_y_ranges(body.x_range(), r.y_range());
     lanes::name(&painter, p, bursts, "Bursts", "");
+    for (lane, term) in [(Some(picture), if samples { "Spectrum" } else { "Carrier" }), (level, "Level"), (Some(bursts), "Bursts")] {
+        if let Some(lane) = lane {
+            crate::words::explain_at(ui, lanes::name_at(lane), term);
+        }
+    }
     if remotes.is_empty() {
         lanes::name(&painter, p, rows[0], "Remotes", "");
     }
@@ -210,7 +218,7 @@ fn lanes(ui: &mut Ui, air: &Air, sight: &mut Sight, library: &Library, p: &Palet
             if let Some(r) = level {
                 lanes::name(&painter, p, r, "Level", "dB");
             }
-            draw.text(inside(picture).center(), Align2::CENTER_CENTER, "Press Start to listen", text(16.0), p.subtext);
+            draw.text(inside(picture).center(), Align2::CENTER_CENTER, empty, text(16.0), p.subtext);
         }
     }
     lanes::bursts(&draw, p, rec, view, body, bursts);

@@ -2,9 +2,11 @@
 //! were published of cars of its make.
 
 use crate::analysis::coding;
-use crate::library::Library;
+use crate::layout::{self, Kind, Word};
+use crate::library::{Library, Remote};
+use crate::pages::{self, Reading, To};
 use crate::theme::{self, body, bold, choice, facts, mono, Palette};
-use eframe::egui::{self, Align2, Button, CentralPanel, Margin, OpenUrl, Panel, Pos2, Rect, RichText, ScrollArea, Sense, TextEdit, Ui, WidgetInfo};
+use eframe::egui::{self, Align2, Button, CentralPanel, Margin, Panel, Pos2, Rect, RichText, ScrollArea, Sense, TextEdit, Ui, WidgetInfo};
 use kat_core::capture::RfModulation;
 use kat_core::protocols::catalogue::{catalogue, is_from_rtl_433, Entry};
 use kat_core::protocols::protocol_info;
@@ -22,6 +24,12 @@ pub struct Shelf {
     kind: usize,
     chosen: Option<String>,
     reveal: bool,
+    /// KAT's page on it is read, in place of what is said in short; and a page that is of no protocol, which one led to, or the
+    /// screen Cars.
+    full: bool,
+    aside: Option<String>,
+    from_cars: bool,
+    reading: Reading,
 }
 
 /// What a button of the screen leads to.
@@ -29,14 +37,36 @@ pub struct Shelf {
 pub enum Go {
     /// This remote, by its key.
     Remote(String),
+    /// Back to where a page was asked for.
+    Cars,
 }
 
 impl Shelf {
+    /// Read a page that is of no protocol, asked for on the screen Cars.
+    pub fn read(&mut self, page: &str) {
+        (self.aside, self.full, self.from_cars) = (Some(page.to_string()), true, true);
+    }
+
     /// Show the protocol that is called so, or that a frame is shown by.
     pub fn choose(&mut self, name: &str) {
         let Some(info) = protocol_info(name) else { return };
-        (self.chosen, self.kind, self.reveal) = (Some(info.name.to_string()), 0, true);
+        (self.chosen, self.kind, self.reveal, self.full, self.aside) = (Some(info.name.to_string()), 0, true, false, None);
         self.find.clear();
+    }
+
+    /// A link on a page was clicked.
+    fn follow(&mut self, ui: &Ui, to: To) {
+        match to {
+            To::Page(page) => match self.all.iter().find(|e| page_of(e) == page).map(|e| e.info.name.to_string()) {
+                Some(name) => {
+                    self.choose(&name);
+                    self.full = true;
+                }
+                None => (self.aside, self.from_cars) = (Some(page), false),
+            },
+            To::Web(url) => pages::open(ui, &url),
+            To::Here => {}
+        }
     }
 
     fn shown(&self) -> Vec<usize> {
@@ -49,6 +79,11 @@ impl Shelf {
     }
 }
 
+/// The file of a protocol's page.
+fn page_of(e: &Entry) -> String {
+    e.url().rsplit('/').next().unwrap_or_default().trim_end_matches(".html").to_string()
+}
+
 pub fn show(ui: &mut Ui, shelf: &mut Shelf, library: &Library, p: &Palette) -> Option<Go> {
     if shelf.all.is_empty() {
         shelf.all = catalogue();
@@ -56,13 +91,58 @@ pub fn show(ui: &mut Ui, shelf: &mut Shelf, library: &Library, p: &Palette) -> O
     Panel::left("protocols-list").exact_size(270.0).resizable(false).frame(egui::Frame::new().fill(p.mantle).inner_margin(Margin::symmetric(12, 14))).show(ui, |ui| list(ui, shelf, p));
     let i = shelf.all.iter().position(|e| shelf.chosen.as_deref() == Some(e.info.name)).unwrap_or(0);
     let mut go = None;
+    let name = shelf.aside.clone().unwrap_or_else(|| page_of(&shelf.all[i]));
+    let mut follow = None;
     CentralPanel::default().frame(egui::Frame::new().fill(p.base).inner_margin(Margin { left: 24, right: 8, top: 16, bottom: 8 })).show(ui, |ui| {
-        ScrollArea::vertical().id_salt(("protocol", i)).auto_shrink([false, false]).show(ui, |ui| {
-            ui.set_max_width((ui.available_width() - 16.0).min(980.0));
-            page(ui, &shelf.all[i], library, p, &mut go);
+        let wide = (ui.available_width() - 16.0).min(980.0);
+        ui.allocate_ui(egui::vec2(wide, 34.0), |ui| {
+            if ways(ui, shelf, i, &name, p) {
+                go = Some(Go::Cars);
+            }
+        });
+        ui.add_space(6.0);
+        ScrollArea::vertical().id_salt(("protocol", i, shelf.full, &shelf.aside)).auto_shrink([false, false]).show(ui, |ui| {
+            ui.set_max_width(wide);
+            if shelf.full && pages::has(&name) {
+                follow = shelf.reading.show(ui, p, &name);
+                ui.add_space(24.0);
+            } else {
+                page(ui, &shelf.all[i], library, p, &mut go);
+            }
         });
     });
+    if let Some(to) = follow {
+        shelf.follow(ui, to);
+    }
     go
+}
+
+/// In short or in full, and the same page in the browser. Whether the user wants to go back to Cars.
+fn ways(ui: &mut Ui, shelf: &mut Shelf, i: usize, name: &str, p: &Palette) -> bool {
+    let mut cars = false;
+    ui.horizontal(|ui| {
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let url = pages::url(name);
+            if ui.button("In the browser").on_hover_text(format!("The same page on KAT's website, {url}")).clicked() {
+                pages::open(ui, &url);
+            }
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                if shelf.aside.is_some() {
+                    let to = if shelf.from_cars { "Cars" } else { shelf.all[i].info.name };
+                    if ui.button(format!("Back to {to}")).clicked() {
+                        (shelf.aside, cars) = (None, std::mem::take(&mut shelf.from_cars));
+                        // What is there is of a protocol nobody asked about.
+                        shelf.full &= !cars;
+                    }
+                } else if pages::has(name) {
+                    if let Some(k) = choice(ui, p, &["In short".to_string(), "In full".to_string()], usize::from(shelf.full)) {
+                        shelf.full = k == 1;
+                    }
+                }
+            });
+        });
+    });
+    cars
 }
 
 fn list(ui: &mut Ui, shelf: &mut Shelf, p: &Palette) {
@@ -105,12 +185,12 @@ fn list(ui: &mut Ui, shelf: &mut Shelf, p: &Palette) {
         }
     });
     if picked.is_some() {
-        shelf.chosen = picked;
+        (shelf.chosen, shelf.aside) = (picked, None);
     }
 }
 
 /// Frequencies as they are said: "315, 433.92 MHz".
-fn frequencies(all: &[u32]) -> String {
+pub fn frequencies(all: &[u32]) -> String {
     // (A decoder that is not tied to one says 0.)
     if all.iter().all(|hz| *hz == 0) {
         return "Any".into();
@@ -154,14 +234,7 @@ pub fn weakness(ui: &mut Ui, p: &Palette, v: &VulnEntry, cars: &[String]) {
 fn page(ui: &mut Ui, e: &Entry, library: &Library, p: &Palette, go: &mut Option<Go>) {
     let i = e.info;
     ui.spacing_mut().item_spacing.y = 8.0;
-    ui.horizontal(|ui| {
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if ui.button("Read more").on_hover_text(format!("Its page in KAT's documentation, {}", e.url())).clicked() {
-                ui.ctx().open_url(OpenUrl::new_tab(e.url()));
-            }
-            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| ui.add(egui::Label::new(RichText::new(i.name).font(bold(28.0))).truncate()));
-        });
-    });
+    ui.add(egui::Label::new(RichText::new(i.name).font(bold(28.0))).truncate());
     let what = if e.is_car() { "remotes and alarms of cars" } else { "remotes of gates, garages and things at home" };
     ui.label(RichText::new(format!("{}, {what}", i.make)).color(p.subtext));
     if !i.aliases.is_empty() {
@@ -193,6 +266,11 @@ fn page(ui: &mut Ui, e: &Entry, library: &Library, p: &Palette, go: &mut Option<
         ("KAT", sends.to_string()),
     ]);
 
+    if let Some(word) = layout::of(i.name) {
+        section(ui, "Its frame");
+        frame(ui, word, e.bits, p);
+    }
+
     if !e.buttons.is_empty() {
         section(ui, "Its buttons");
         ui.horizontal_wrapped(|ui| {
@@ -212,15 +290,7 @@ fn page(ui: &mut Ui, e: &Entry, library: &Library, p: &Palette, go: &mut Option<
             continue;
         }
         any = true;
-        let (rect, response) = ui.allocate_exact_size(egui::vec2(ui.available_width().min(560.0), 36.0), Sense::click());
-        response.widget_info(|| WidgetInfo::labeled(egui::Role::Button, true, format!("Show the remote {}", r.title())));
-        let painter = ui.painter_at(rect);
-        painter.rect_filled(rect, 9.0, if response.hovered() { p.surface0 } else { p.mantle });
-        let many = if r.presses == 1 { "1 press".to_string() } else { format!("{} presses", r.presses) };
-        let end = painter.text(rect.right_center() - egui::vec2(12.0, 0.0), Align2::RIGHT_CENTER, many, body(13.0), p.subtext).left();
-        let name = Rect::from_min_max(rect.min, Pos2::new(end - 8.0, rect.bottom()));
-        painter.with_clip_rect(name).text(rect.left_center() + egui::vec2(12.0, 0.0), Align2::LEFT_CENTER, r.title(), bold(14.0), p.text);
-        if response.clicked() {
+        if remote_row(ui, r, p) {
             *go = Some(Go::Remote(r.key()));
         }
     }
@@ -239,7 +309,59 @@ fn page(ui: &mut Ui, e: &Entry, library: &Library, p: &Palette, go: &mut Option<
     ui.add_space(16.0);
 }
 
-fn section(ui: &mut Ui, title: &str) {
+/// A remote that was heard, in a line; whether it was clicked.
+pub fn remote_row(ui: &mut Ui, r: &Remote, p: &Palette) -> bool {
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(ui.available_width().min(560.0), 36.0), Sense::click());
+    response.widget_info(|| WidgetInfo::labeled(egui::Role::Button, true, format!("Show the remote {}", r.title())));
+    let painter = ui.painter_at(rect);
+    painter.rect_filled(rect, 9.0, if response.hovered() { p.surface0 } else { p.mantle });
+    let many = if r.presses == 1 { "1 press".to_string() } else { format!("{} presses", r.presses) };
+    let end = painter.text(rect.right_center() - egui::vec2(12.0, 0.0), Align2::RIGHT_CENTER, many, body(13.0), p.subtext).left();
+    let name = Rect::from_min_max(rect.min, Pos2::new(end - 8.0, rect.bottom()));
+    painter.with_clip_rect(name).text(rect.left_center() + egui::vec2(12.0, 0.0), Align2::LEFT_CENTER, r.title(), bold(14.0), p.text);
+    response.clicked()
+}
+
+/// What stands where in the data word, drawn, and what there is to say of each field.
+/// `bits`: how many the whole frame has at least.
+fn frame(ui: &mut Ui, word: &Word, bits: usize, p: &Palette) {
+    let color = |k: Kind| match k {
+        Kind::Serial => p.blue,
+        Kind::Button => p.yellow,
+        Kind::Counter => p.teal,
+        Kind::Check => p.green,
+        Kind::Code => p.mauve,
+        Kind::Fixed => p.surface2,
+    };
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width().min(860.0), 58.0), Sense::hover());
+    let painter = ui.painter_at(rect);
+    let x = |bit: usize| rect.left() + bit as f32 / word.bits as f32 * rect.width();
+    let bar = rect.with_max_y(rect.top() + 36.0);
+    painter.rect_filled(bar, 6.0, p.mantle);
+    for f in &word.fields {
+        let Some((first, last)) = f.place(word.bits) else { continue };
+        let r = Rect::from_x_y_ranges(x(first)..=x(last + 1), bar.y_range()).shrink2(egui::vec2(0.75, 0.0));
+        crate::lanes::cell(&painter, p, r, color(f.kind), &f.name, bold(13.0));
+        painter.text(Pos2::new(r.left() + 1.0, rect.bottom()), Align2::LEFT_BOTTOM, (first + 1).to_string(), mono(11.0), p.subtext);
+        let about = if f.note.is_empty() { String::new() } else { format!("\n{}", f.note) };
+        ui.interact(r, ui.scope_id().with(("field", first)), Sense::hover()).on_hover_text(format!("{}, bits {} to {}{about}", f.name, first + 1, last + 1));
+    }
+    let named = word.fields.iter().map(|f| f.width).sum::<usize>();
+    let whole = if bits > word.bits { format!("The first {} of the {bits} bits KAT's decoder reads.", word.bits) } else { format!("The {} bits KAT's decoder reads.", word.bits) };
+    let rest = if named < word.bits { " What stands between the named ones is not listed here." } else { "" };
+    ui.add(egui::Label::new(RichText::new(whole + rest).color(p.subtext)).wrap());
+    for f in word.fields.iter().filter(|f| !f.note.is_empty()) {
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new(&f.name).font(bold(13.0)));
+            ui.add(egui::Label::new(RichText::new(&f.note).color(p.subtext)).wrap());
+        });
+    }
+    if !word.note.is_empty() {
+        ui.add(egui::Label::new(RichText::new(&word.note).color(p.subtext)).wrap());
+    }
+}
+
+pub fn section(ui: &mut Ui, title: &str) {
     ui.add_space(12.0);
     ui.label(RichText::new(title).font(bold(16.0)));
 }

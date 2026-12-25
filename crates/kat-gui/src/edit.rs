@@ -1,19 +1,20 @@
-//! The Edit screen: a recorded signal, its frame to be changed bit by bit or in hex, its checksums put right by
-//! themselves, and a radio to send it.
+//! Edit and send: a recorded signal, its frame to be changed bit by bit or in hex, its checksums put right by themselves, and
+//! a radio to send it, or the next code of the remote it is of.
 
-use crate::bench::{Bench, Checked, Topic};
+use crate::bench::{often, Bench, Checked};
 use crate::capture;
 use crate::codes::{is_damaged, newest, Base, Codes, From};
-use crate::doc::{Doc, Work};
+use crate::doc::{Doc, Own, Work};
 use crate::frame::{self, hex, number, Draft};
 use crate::radio::{Message, Power, Radio, State};
 use crate::receiver::{external, which};
 use crate::reverse::{colored, kinds};
-use crate::theme::{self, body, bold, card, choice, mono, mono_bold, toggle, wide, Palette};
+use crate::story;
+use crate::theme::{self, body, bold, card, choice, mono, mono_bold, toggle, transmit, wide, Palette};
 use crate::time::{length, View};
 use crate::tx;
 use crate::wave;
-use eframe::egui::{self, Align2, Button, CentralPanel, ComboBox, DragValue, Margin, Panel, Pos2, Rect, RichText, ScrollArea, Sense, Slider, Stroke, TextEdit, Ui};
+use eframe::egui::{self, Align2, Button, CentralPanel, DragValue, Margin, Panel, Pos2, Rect, RichText, ScrollArea, Sense, Slider, Stroke, TextEdit, Ui};
 use kat_core::analysis::check::{Check, Kind as Way};
 use kat_core::analysis::reverse::Bit;
 use kat_core::capture::Capture;
@@ -134,6 +135,10 @@ pub struct Attempt {
     form: Option<Form>,
     /// The remote it is of, when a protocol read the press: for "Send next code" and its buttons.
     encoder: Option<Enc>,
+    /// Which of the bits KAT's decoder reads.
+    own: Option<Own>,
+    /// KAT reads the press, and its bits could not be laid out: there is nothing to change them in.
+    lost: bool,
 }
 
 /// The remote that a press is of, as the encoders take it. Which code comes next is the business of [`Codes`]: that is
@@ -180,9 +185,11 @@ struct Place<'a> {
 }
 
 impl Attempt {
-    fn new(rec: &Recording, part: &Part, bench: Option<&Bench>, press: usize) -> Self {
-        let row = bench.and_then(|b| b.columns.presses.iter().find(|(p, _)| *p == press).map(|(_, row)| *row));
-        let bits = row.zip(bench).map_or(Vec::new(), |(row, b)| b.table.rows[row].known());
+    /// `own`: which of its bits KAT's decoder reads.
+    fn new(rec: &Recording, part: &Part, bench: Option<&Bench>, press: usize, own: Option<Own>) -> Self {
+        let row = row_of(bench, press);
+        let lost = own.is_some_and(|o| !o.is_whole());
+        let bits = row.zip(bench).filter(|_| !lost).map_or(Vec::new(), |(row, b)| b.table.rows[row].known());
         let (hz, modulation) = edit::keying(rec, part);
         let recorded = Wave::new(edit::recorded(rec, part));
         let mut draft = Draft::new(row.unwrap_or(0), bits);
@@ -191,7 +198,7 @@ impl Attempt {
             draft.picked = f;
         }
         let old = part.copies.iter().filter_map(|c| c.frame).map(|f| code_of(&rec.frames[f])).collect();
-        Self { old, encoder: part.press.and_then(|n| Enc::new(rec, n)), ..Self::sent_by(draft, recorded, hz, modulation) }
+        Self { old, encoder: part.press.and_then(|n| Enc::new(rec, n)), own, lost, ..Self::sent_by(draft, recorded, hz, modulation) }
     }
 
     /// A key that was saved without its signal. There is nothing to change in it, but its codes can be sent.
@@ -221,6 +228,8 @@ impl Attempt {
             typed: Default::default(),
             form: None,
             encoder: None,
+            own: None,
+            lost: false,
         }
     }
 
@@ -232,11 +241,10 @@ impl Attempt {
     /// Whether the bits it was made from are still what the press is read as: the clock can have been changed since, or the
     /// pause.
     fn is_of(&mut self, bench: Option<&Bench>, press: usize) -> bool {
-        let row = bench.and_then(|b| Some((b, b.columns.presses.iter().find(|(p, _)| *p == press)?.1)));
-        let Some((b, row)) = row else { return self.draft.was.is_empty() };
+        let Some((b, row)) = bench.zip(row_of(bench, press)) else { return self.draft.was.is_empty() };
         // The rows are others when more presses have come.
         self.draft.row = row;
-        b.table.rows.get(row).is_some_and(|r| r.known() == self.draft.was)
+        self.lost || b.table.rows.get(row).is_some_and(|r| r.known() == self.draft.was)
     }
 
     pub fn modulation(&self) -> TxModulation {
@@ -308,6 +316,11 @@ impl Attempt {
         };
         Some(Message { pulses, frequency: self.hz()?, modulation: self.modulation(), what, code: None })
     }
+}
+
+/// The row on the bench that stands for a press.
+fn row_of(bench: Option<&Bench>, press: usize) -> Option<usize> {
+    bench?.columns.presses.iter().find(|(p, _)| *p == press).map(|(_, row)| *row)
 }
 
 fn copy(pulses: &[LevelDuration]) -> Vec<LevelDuration> {
@@ -399,7 +412,10 @@ pub fn show(ui: &mut Ui, doc: &mut Doc, radio: &mut Radio, codes: &mut Codes, p:
     let press = topic.filter(|_| !waits).and_then(|t| doc.press_of(ui.ctx(), t));
     let mut attempt = press.as_ref().map(|(i, part)| {
         let kept = doc.attempts.remove(&part.start_us).and_then(|mut a| a.is_of(bench.as_deref(), *i).then_some(a));
-        kept.unwrap_or_else(|| Attempt::new(&doc.rec, part, bench.as_deref(), *i))
+        kept.unwrap_or_else(|| {
+            let own = bench.as_mut().and_then(|b| row_of(Some(b), *i).and_then(|row| doc.read_of(b, row)));
+            Attempt::new(&doc.rec, part, bench.as_deref(), *i, own)
+        })
     });
     if let Some(a) = &mut attempt {
         a.make(ui.ctx(), &doc.rec, bench.as_deref());
@@ -424,13 +440,14 @@ pub fn show(ui: &mut Ui, doc: &mut Doc, radio: &mut Radio, codes: &mut Codes, p:
     CentralPanel::default().frame(egui::Frame::new().fill(p.base)).show(ui, |ui| {
         egui::Frame::new().inner_margin(Margin { left: 16, right: 16, top: 12, bottom: 16 }).show(ui, |ui| {
             ui.spacing_mut().item_spacing = egui::vec2(10.0, 12.0);
-            kinds(ui, doc, p, topic, "Change and send");
-            let (Some(a), Some((i, _))) = (&mut attempt, &press) else {
+            kinds(ui, doc, p, topic);
+            let (Some(a), Some(_)) = (&mut attempt, &press) else {
                 let words = if waits { "Reading the bursts" } else { "There are no pulses in this stretch." };
                 ui.painter().text(ui.available_rect_before_wrap().center(), Align2::CENTER_CENTER, words, body(16.0), p.subtext);
                 return;
             };
-            tools(ui, doc, bench.as_deref(), a, topic, *i, p);
+            tools(ui, a, p);
+            let checked = checked_by_kat(doc, bench.as_deref());
             ScrollArea::vertical().id_salt("edit").auto_shrink([false, false]).show(ui, |ui| {
                 match &mut bench {
                     Some(b) if !a.draft.bits.is_empty() => {
@@ -441,19 +458,24 @@ pub fn show(ui: &mut Ui, doc: &mut Doc, radio: &mut Radio, codes: &mut Codes, p:
                             ui.horizontal_top(|ui| {
                                 ui.spacing_mut().item_spacing.x = 14.0;
                                 ui.allocate_ui(egui::vec2(half, high), |ui| card(ui, p, high, |ui| fields(ui, b, a, p)));
-                                ui.allocate_ui(egui::vec2(half, high), |ui| card(ui, p, high, |ui| touched |= checksums(ui, b, a, p)));
+                                ui.allocate_ui(egui::vec2(half, high), |ui| card(ui, p, high, |ui| touched |= checksums(ui, b, a, checked, p)));
                             });
                         } else {
                             card(ui, p, CARDS, |ui| fields(ui, b, a, p));
-                            card(ui, p, high, |ui| touched |= checksums(ui, b, a, p));
+                            card(ui, p, high, |ui| touched |= checksums(ui, b, a, checked, p));
                         }
                     }
                     _ => {
                         card(ui, p, 96.0, |ui| {
-                            ui.label(RichText::new("No bits are read in this signal yet.").font(bold(16.0)));
+                            let (title, words) = if a.lost {
+                                ("The bits of this press are not laid out well enough to change them.", "KAT reads it all the same, and it can be sent as it was recorded. In Bits the clock and the line code can be set by hand.")
+                            } else {
+                                ("No bits are read in this signal yet.", "It can be sent as it was recorded. To change its bits, find them first.")
+                            };
+                            ui.label(RichText::new(title).font(bold(16.0)));
                             ui.horizontal(|ui| {
-                                ui.label(RichText::new("It can be sent as it was recorded. To change its bits, find them first.").color(p.subtext));
-                                if ui.button("Open in Reverse").clicked() {
+                                ui.add(egui::Label::new(RichText::new(words).color(p.subtext)).wrap());
+                                if ui.button("Go to Bits").clicked() {
                                     go = Some(Go::Reverse);
                                 }
                             });
@@ -474,25 +496,10 @@ pub fn show(ui: &mut Ui, doc: &mut Doc, radio: &mut Radio, codes: &mut Codes, p:
     go
 }
 
-/// Which press it is, and the way back.
-fn tools(ui: &mut Ui, doc: &mut Doc, bench: Option<&Bench>, a: &mut Attempt, topic: Option<Topic>, press: usize, p: &Palette) {
+/// The way back.
+fn tools(ui: &mut Ui, a: &mut Attempt, p: &Palette) {
     ui.horizontal(|ui| {
         ui.set_min_height(30.0);
-        if let Some(b) = bench.filter(|_| matches!(topic, Some(Topic::Kind(_)))) {
-            let name = |k: usize, part: usize| format!("{}. {}", k + 1, b.name(part));
-            let own = b.columns.presses.iter().position(|(part, _)| *part == press);
-            let mut look = None;
-            ComboBox::from_id_salt("press").width(190.0).selected_text(own.map_or("Press".into(), |k| name(k, press))).show_ui(ui, |ui| {
-                for (k, (part, _)) in b.columns.presses.iter().enumerate() {
-                    if ui.selectable_label(Some(k) == own, name(k, *part)).clicked() {
-                        look = b.part(*part).cloned();
-                    }
-                }
-            });
-            if let Some(part) = look {
-                doc.look_at(&part);
-            }
-        }
         if ui.add_enabled(a.draft.can_undo(), Button::new("Undo")).on_hover_text("Ctrl+Z").clicked() {
             a.draft.undo();
         }
@@ -502,12 +509,12 @@ fn tools(ui: &mut Ui, doc: &mut Doc, bench: Option<&Bench>, a: &mut Attempt, top
         if ui.add_enabled(a.draft.is_changed(), Button::new("Start over")).on_hover_text("Take back every change").clicked() {
             a.draft.start_over();
         }
-        let words = match a.draft.changes() {
-            0 => String::new(),
-            1 => "1 bit changed".to_string(),
-            n => format!("{n} bits changed"),
+        let (words, color) = match a.draft.changes() {
+            0 => ("As it was recorded".to_string(), p.subtext),
+            1 => ("1 bit changed".to_string(), p.peach),
+            n => (format!("{n} bits changed"), p.peach),
         };
-        ui.label(RichText::new(words).color(p.peach));
+        ui.label(RichText::new(words).color(color));
     });
 }
 
@@ -518,7 +525,13 @@ fn the_frame(ui: &mut Ui, b: &Bench, a: &mut Attempt, p: &Palette) {
         ui.spacing_mut().item_spacing.y = 10.0;
         ui.horizontal(|ui| {
             let n = a.draft.bits.len();
+            // (Two lines of words have no room beside each other in a small window.)
+            let roomy = ui.available_width() > 820.0;
             ui.label(RichText::new(format!("The frame, {n} bits")).font(bold(16.0)));
+            // What the decoder counts as the frame is what the other screens speak of.
+            if let Some(o) = a.own.filter(|o| (o.first, o.last + 1) != (0, a.draft.was.len())) {
+                ui.label(RichText::new(format!("KAT's decoder reads bits {} to {}", o.first + 1, o.last + 1)).color(p.subtext)).on_hover_text("What stands before them is a mark the frame begins with. What stands behind them is sent with it, and is not among the bits the decoder gives out: often a checksum");
+            }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
                 if ui.button("+").on_hover_text("One bit more at the end").clicked() {
@@ -527,7 +540,9 @@ fn the_frame(ui: &mut Ui, b: &Bench, a: &mut Attempt, p: &Palette) {
                 if ui.add_enabled(n > 1, Button::new("-")).on_hover_text("One bit less at the end").clicked() {
                     a.draft.resize(n - 1, &checks);
                 }
-                ui.label(RichText::new("Click a bit to turn it over, or a digit and type").color(p.subtext));
+                if roomy {
+                    ui.label(RichText::new("Click a bit to turn it over, or a digit and type").color(p.subtext));
+                }
             });
         });
         frame::show(ui, &mut a.draft, &colored(b, p), &checks, p);
@@ -579,7 +594,7 @@ fn fields(ui: &mut Ui, b: &Bench, a: &mut Attempt, p: &Palette) {
     ui.label(RichText::new("Fields").font(bold(16.0)));
     let shown: Vec<_> = colored(b, p).into_iter().filter(|(f, _)| f.last < a.draft.bits.len()).collect();
     if shown.is_empty() {
-        ui.add(egui::Label::new(RichText::new("With more than one press KAT-GUI can tell which bits count, and which follow the button. Name fields in Reverse.").color(p.subtext)).wrap());
+        ui.add(egui::Label::new(RichText::new("With more than one press KAT-GUI can tell which bits count, and which follow the button. In Bits you can give them names.").color(p.subtext)).wrap());
         return;
     }
     let mut pick = None;
@@ -601,6 +616,10 @@ fn fields(ui: &mut Ui, b: &Bench, a: &mut Attempt, p: &Palette) {
             painter.text(column(0.34), Align2::LEFT_CENTER, if f.first == f.last { format!("{}", f.first + 1) } else { format!("{} to {}", f.first + 1, f.last + 1) }, body(13.0), p.subtext);
             // Long values end where the row does.
             let short = |v: &str| if v.chars().count() > 20 { v.chars().take(19).chain(['…']).collect() } else { v.to_string() };
+            let response = match b.does((f.first, f.last)) {
+                Some(does) => response.on_hover_text(does),
+                None => response,
+            };
             painter.text(column(0.56), Align2::LEFT_CENTER, short(&now), if now == was { mono(13.0) } else { mono_bold(13.0) }, if now == was { p.text } else { p.peach });
             if response.clicked() {
                 pick = Some((f.first, f.last));
@@ -613,8 +632,15 @@ fn fields(ui: &mut Ui, b: &Bench, a: &mut Attempt, p: &Palette) {
     }
 }
 
-/// The checksums of the frame. Whether they were set by hand.
-fn checksums(ui: &mut Ui, b: &mut Bench, a: &mut Attempt, p: &Palette) -> bool {
+/// In how many of the presses on the bench the check of KAT's own decoder holds, and of how many it knows one.
+fn checked_by_kat(doc: &Doc, bench: Option<&Bench>) -> (usize, usize) {
+    let checks = bench.into_iter().flat_map(|b| b.columns.presses.iter().filter_map(|(part, _)| doc.rec.press_frame(b.part(*part)?.press?)?.check));
+    checks.fold((0, 0), |(holds, of), c| (holds + usize::from(c), of + 1))
+}
+
+/// The checksums of the frame; `by_kat`: in how many presses the decoder's own holds, and of how many. Whether they were set
+/// by hand.
+fn checksums(ui: &mut Ui, b: &mut Bench, a: &mut Attempt, by_kat: (usize, usize), p: &Palette) -> bool {
     let mut touched = false;
     let known: Vec<Check> = b.checks.iter().map(|c| c.check).collect();
     ui.horizontal(|ui| {
@@ -671,6 +697,15 @@ fn checksums(ui: &mut Ui, b: &mut Bench, a: &mut Attempt, p: &Palette) -> bool {
         }
         if b.checks.is_empty() {
             let presses = b.frames().len();
+            // The decoder knows it, wherever it is: that is the first thing to say.
+            if let (holds, of @ 1..) = by_kat {
+                ui.add(egui::Label::new(format!("KAT's decoder checks this frame itself. It holds in {}.", often(holds, of))).wrap());
+                if let Some(l) = b.laid.iter().find(|l| l.kind == crate::layout::Kind::Check) {
+                    ui.label(format!("It is in bits {} to {}.", l.first + 1, l.last + 1));
+                }
+                let why = if b.is_searching() { "KAT-GUI is looking for its place among the bits." } else { "KAT-GUI has not found how it is worked out from these bits, so it cannot keep it right while you change them. What KAT reads, on the right, says whether it still holds." };
+                ui.add(egui::Label::new(RichText::new(why).color(p.subtext)).wrap());
+            }
             let words = if b.is_searching() {
                 "Looking for one".to_string()
             } else if b.by_hand {
@@ -680,7 +715,9 @@ fn checksums(ui: &mut Ui, b: &mut Bench, a: &mut Attempt, p: &Palette) -> bool {
             } else {
                 format!("None was found in the {presses} presses. The changing part may be encrypted, or the checksum of a kind KAT-GUI does not know.")
             };
-            ui.add(egui::Label::new(RichText::new(words).color(p.subtext)).wrap());
+            if by_kat.1 == 0 || b.by_hand {
+                ui.add(egui::Label::new(RichText::new(words).color(p.subtext)).wrap());
+            }
         }
         for c in &b.perhaps {
             ui.horizontal(|ui| {
@@ -892,7 +929,17 @@ fn signal(ui: &mut Ui, a: &mut Attempt, p: &Palette) {
     painter.vline(area.left(), rect.y_range(), Stroke::new(1.0, p.surface0));
 }
 
-/// How it is sent, and the button. The text of a `.sub` file, when that was asked for.
+/// One of the two things that can be sent, on a ground of its own.
+fn choice_of(ui: &mut Ui, p: &Palette, title: &str, add: impl FnOnce(&mut Ui)) {
+    egui::Frame::new().fill(p.base).corner_radius(12.0).inner_margin(Margin::same(12)).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.spacing_mut().item_spacing.y = 8.0;
+        ui.label(RichText::new(title).font(bold(16.0)));
+        add(ui);
+    });
+}
+
+/// What can be sent, and how. The text of a `.sub` file, when that was asked for.
 #[allow(clippy::too_many_arguments)]
 fn send(ui: &mut Ui, a: &mut Attempt, radio: &mut Radio, codes: &mut Codes, at: &Place, what: &str, recover: &mut bool, p: &Palette, may_save: bool) -> Option<String> {
     let mut save = None;
@@ -907,13 +954,6 @@ fn send(ui: &mut Ui, a: &mut Attempt, radio: &mut Radio, codes: &mut Codes, at: 
         radio.find();
     }
     which(ui, radio, p, state);
-    if a.draft.is_changed() {
-        ui.horizontal(|ui| {
-            if let Some(i) = choice(ui, p, &["As changed".to_string(), "As recorded".to_string()], usize::from(a.plain)) {
-                a.plain = i == 1;
-            }
-        });
-    }
     let label = |ui: &mut Ui, text: &str| {
         let from = ui.cursor().left();
         let l = ui.label(quiet(text));
@@ -926,26 +966,98 @@ fn send(ui: &mut Ui, a: &mut Attempt, radio: &mut Radio, codes: &mut Codes, at: 
         ui.add(TextEdit::singleline(&mut a.frequency).font(mono(14.0)).text_color(color).desired_width(84.0).margin(Margin::symmetric(10, 6))).labelled_by(l.id);
         ui.label(quiet("MHz"));
     });
+    let message = a.message(what).filter(|_| !a.is_silent());
+    // What is wrong with the frame itself, or else with the radio.
+    let wrong = message.as_ref().map_or(Some("This is no frequency.".to_string()), Message::problem);
+    let why = wrong.clone().or_else(|| radio.send_problem());
+    if let Some((watch, air_us, since)) = &sending {
+        ui.ctx().request_repaint();
+        let share = if watch.share() > 0.0 { watch.share() } else { (since.elapsed().as_micros() as f32 / (*air_us).max(1) as f32).min(0.99) };
+        ui.add(egui::ProgressBar::new(share).fill(p.peach).desired_height(8.0));
+        let stop = Button::new(RichText::new("Stop sending").font(bold(15.0)).color(p.on_accent)).fill(p.red).stroke(Stroke::NONE);
+        if wide(ui, true, stop, 42.0).clicked() {
+            radio.stop_sending();
+        }
+    } else if let Some(why) = radio.send_problem().filter(|_| radio.shared().found.as_ref().is_some_and(|f| !f.is_empty())) {
+        ui.add(egui::Label::new(quiet(&why)).wrap());
+    }
+    // Two things: a new code of the remote, as if one of its buttons was pressed, or the very frame on the left.
+    let new = a.encoder.is_some() && at.press.is_some();
+    let mut makes = false;
+    if new {
+        choice_of(ui, p, "A new code", |ui| makes = encoder(ui, a, radio, codes, at, sending.is_none(), recover, p));
+    }
+    choice_of(ui, p, if a.is_silent() { "This press" } else { "This frame" }, |ui| {
+        if a.is_silent() {
+            // Only the encoder can send it, and that has its own buttons above.
+            ui.add(egui::Label::new(quiet("The signal itself was not saved, so there is nothing to send as it was recorded.")).wrap());
+            return;
+        }
+        if a.draft.is_changed() {
+            if let Some(i) = ui.horizontal(|ui| choice(ui, p, &["As changed".to_string(), "As recorded".to_string()], usize::from(a.plain))).inner {
+                a.plain = i == 1;
+            }
+        }
+        if let Some((_, h)) = &a.heard {
+            egui::Frame::new().fill(p.tint(if h.good { p.green } else { p.yellow }, 0.2)).corner_radius(8.0).inner_margin(9.0).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.add(egui::Label::new(&h.words).wrap());
+            });
+        }
+        if let Some(words) = used_up(a, codes, at) {
+            ui.add(egui::Label::new(quiet(&words)).wrap());
+        }
+        // One at a time: while something is on the air there is nothing else to send.
+        if sending.is_none() {
+            let mut response = transmit(ui, p, "Send this frame", !makes, why.is_none(), true);
+            if let Some(why) = &why {
+                response = response.on_disabled_hover_text(why);
+            } else if state == State::On {
+                response = response.on_hover_text("The radio stops listening while it sends.");
+            }
+            if response.clicked() {
+                if let Some(m) = message.clone() {
+                    if let Err(e) = radio.send_message(m) {
+                        radio.shared().trouble.push(e);
+                    }
+                }
+            }
+            if let Some(wrong) = &wrong {
+                ui.add(egui::Label::new(quiet(wrong)).wrap());
+            }
+        }
+        if may_save && wide(ui, message.is_some(), Button::new("Save this signal"), 32.0).on_hover_text("As a .sub file, for a Flipper Zero or to open it here").clicked() {
+            save = message.as_ref().map(|m| tx_sub_text(&m.pulses, m.frequency, m.modulation));
+        }
+    });
+    if radio.shared().found.as_ref().is_some_and(Vec::is_empty) {
+        ui.add(egui::Label::new(quiet("No radio is plugged in. A HackRF or a Flipper Zero can send.")).wrap());
+    }
+    ui.add(egui::Label::new(RichText::new("Send only to what is yours, or what you may test.").font(body(12.0)).color(p.subtext)).wrap());
+    ui.add_space(2.0);
+    ui.label(RichText::new("How it is sent").font(bold(14.0)));
     ui.horizontal(|ui| {
-        label(ui, "Signal");
+        label(ui, "Signal").on_hover_text("OOK: the carrier is switched on and off. 2-FSK: it stays on and moves between two tones");
         if let Some(i) = choice(ui, p, &["OOK".to_string(), "2-FSK".to_string()], usize::from(a.fm)) {
             a.fm = i == 1;
         }
     });
     if a.fm {
         ui.horizontal(|ui| {
-            label(ui, "Deviation");
+            label(ui, "Deviation").on_hover_text("How far each tone is from the middle");
             ui.add(DragValue::new(&mut a.deviation_khz).range(0.5..=100.0).speed(0.1).fixed_decimals(1).prefix("±").suffix(" kHz"));
         });
     }
     if !a.is_silent() {
         ui.horizontal(|ui| {
-            label(ui, "Times");
+            label(ui, "Times").on_hover_text("How often this frame is sent");
             ui.add(DragValue::new(&mut a.times).range(1..=TIMES));
             if a.times > 1 {
                 ui.label(quiet("with"));
                 ui.add(DragValue::new(&mut a.pause_ms).range(1..=PAUSE).suffix(" ms")).on_hover_text("The pause between them");
                 ui.label(quiet("between"));
+            } else if let Some(m) = &message {
+                ui.add(egui::Label::new(quiet(&format!("lasts {}", length(m.air_us() as f64)))).truncate());
             }
         });
     }
@@ -969,62 +1081,11 @@ fn send(ui: &mut Ui, a: &mut Attempt, radio: &mut Radio, codes: &mut Codes, at: 
             ui.checkbox(amp, "Amplifier").on_hover_text("About 11 dB more");
         });
     }
-    encoder(ui, a, radio, codes, at, sending.is_none(), recover, p);
-    ui.add_space(2.0);
-    let message = a.message(what).filter(|_| !a.is_silent());
-    if let Some(m) = &message {
-        ui.label(quiet(&format!("On the air for {}", length(m.air_us() as f64))));
-    }
-    if let Some((_, h)) = &a.heard {
-        egui::Frame::new().fill(p.tint(if h.good { p.green } else { p.yellow }, 0.2)).corner_radius(10.0).inner_margin(11.0).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.add(egui::Label::new(&h.words).wrap());
-        });
-    }
-    let why = message.as_ref().map_or(Some("This is no frequency.".to_string()), Message::problem).or_else(|| radio.send_problem());
-    let silent = a.is_silent();
-    if let Some((watch, air_us, since)) = sending {
-        ui.ctx().request_repaint();
-        let share = if watch.share() > 0.0 { watch.share() } else { (since.elapsed().as_micros() as f32 / air_us.max(1) as f32).min(0.99) };
-        ui.add(egui::ProgressBar::new(share).fill(p.peach).desired_height(8.0));
-        let stop = Button::new(RichText::new("Stop sending").font(bold(15.0)).color(p.on_accent)).fill(p.red).stroke(Stroke::NONE);
-        if wide(ui, true, stop, 44.0).clicked() {
-            radio.stop_sending();
-        }
-    } else if silent {
-        // Only the encoder can send it, and that has its own buttons above.
-        ui.add(egui::Label::new(quiet("The signal itself was not saved, so there is nothing to send as it was recorded.")).wrap());
-        if let Some(why) = radio.send_problem() {
-            ui.add(egui::Label::new(quiet(&why)).wrap());
-        }
-    } else {
-        let button = Button::new(RichText::new("Send now").font(bold(15.0)).color(if why.is_none() { p.on_accent } else { p.subtext })).fill(if why.is_none() { p.peach } else { p.surface0 }).stroke(Stroke::NONE);
-        let mut response = wide(ui, why.is_none(), button, 44.0);
-        if let Some(why) = &why {
-            response = response.on_disabled_hover_text(why);
-        } else if state == State::On {
-            response = response.on_hover_text("The radio stops listening while it sends.");
-        }
-        if response.clicked() {
-            if let Some(m) = message.clone() {
-                if let Err(e) = radio.send_message(m) {
-                    radio.shared().trouble.push(e);
-                }
-            }
-        }
-        if let Some(why) = &why {
-            ui.add(egui::Label::new(quiet(why)).wrap());
-        }
-    }
-    if may_save && !silent && wide(ui, message.is_some(), Button::new("Save this signal"), 34.0).on_hover_text("As a .sub file, for a Flipper Zero or to open it here").clicked() {
-        save = message.map(|m| tx_sub_text(&m.pulses, m.frequency, m.modulation));
-    }
     // What was sent, the latest first.
     let sent: Vec<(String, String)> = {
         let s = radio.shared();
         s.sent.iter().rev().take(12).map(|x| (format!("{}{}", x.what, if x.stopped { ", stopped" } else { "" }), format!("{} at {:.3} MHz, {}", x.at.format("%H:%M:%S"), f64::from(x.frequency) / 1e6, length((x.end_us - x.start_us) as f64)))).collect()
     };
-    ui.add(egui::Label::new(RichText::new("Send only to what is yours, or what you may test.").font(body(12.0)).color(p.subtext)).wrap());
     if !sent.is_empty() {
         ui.add_space(4.0);
         ui.label(RichText::new("Sent").font(bold(14.0)));
@@ -1038,16 +1099,27 @@ fn send(ui: &mut Ui, a: &mut Attempt, radio: &mut Radio, codes: &mut Codes, at: 
     save
 }
 
-/// The protocol encoders on the send panel: the captured remote's next rolling code and its buttons
-/// (a car remote's Lock / Unlock / Trunk / Panic, or a gate or Fiat-style remote's own), sent at the
-/// panel's frequency, keying and strength. Shown for a decoded press only; a remote whose codes KAT
-/// cannot build says why, and its press still goes out as recorded (the Send button below is Replay).
-/// `idle`: nothing is on the air just now.
+/// Of a rolling code: that a receiver may have had this one already.
+fn used_up(a: &Attempt, codes: &Codes, at: &Place) -> Option<String> {
+    let press = at.press.filter(|_| a.plain || !a.draft.is_changed())?;
+    let f = at.rec.press_frame(press)?;
+    if story::code(&[f]) != story::Code::Rolls {
+        return None;
+    }
+    let newer = codes.base(at.rec, press, at.id).filter(|b| b.from != From::Press(press)).and_then(|b| b.signal.counter).filter(|c| Some(*c) != f.signal.counter);
+    Some(match newer {
+        Some(c) => format!("It is not the newest code: {c:04X} came after it. A receiver that had that one does not take this one any more."),
+        None => "A rolling code: a receiver that heard this press when it was recorded does not take it again.".to_string(),
+    })
+}
+
+/// The protocol encoders on the send panel: the captured remote's next rolling code and its buttons (a car remote's Lock /
+/// Unlock / Trunk / Panic, or a gate or Fiat-style remote's own), sent at the panel's frequency, keying and strength. A remote
+/// whose codes KAT cannot build says why. `idle`: nothing is on the air just now. Whether there is something to send.
 #[allow(clippy::too_many_arguments)]
-fn encoder(ui: &mut Ui, a: &mut Attempt, radio: &mut Radio, codes: &mut Codes, at: &Place, idle: bool, recover: &mut bool, p: &Palette) {
-    let (Some(enc), Some(press)) = (&mut a.encoder, at.press) else { return };
-    ui.add_space(4.0);
-    ui.label(RichText::new("This remote").font(bold(16.0)));
+fn encoder(ui: &mut Ui, a: &mut Attempt, radio: &mut Radio, codes: &mut Codes, at: &Place, idle: bool, recover: &mut bool, p: &Palette) -> bool {
+    let no_frequency = a.hz().is_none();
+    let (Some(enc), Some(press)) = (&mut a.encoder, at.press) else { return false };
     let quiet = |ui: &mut Ui, text: &str| ui.add(egui::Label::new(RichText::new(text).color(p.subtext)).wrap());
     let base = codes.base(at.rec, press, at.id);
     let (protocol, shown) = (&enc.protocol, &enc.shown);
@@ -1058,70 +1130,89 @@ fn encoder(ui: &mut Ui, a: &mut Attempt, radio: &mut Radio, codes: &mut Codes, a
         Work::start(move || tx::actions(&protocol, &from))
     });
     let Some(can) = can.get(ui.ctx()).cloned() else {
-        ui.spinner();
-        return;
+        ui.add(egui::Spinner::new().size(16.0));
+        return true;
     };
     let base = match (base, can.refusal) {
         (Some(base), None) => base,
-        // KAT cannot build this remote's codes (decode-only, key/seed unknown, or replay-only): say
-        // why, and leave Replay (the Send button below sends the press as recorded) as the way out.
+        // KAT cannot build this remote's codes (decode-only, key/seed unknown, or replay-only): say why, and leave the
+        // frame below, sent as recorded, as the way out.
         (_, Some(why)) => {
             quiet(ui, &why);
             // A remote whose key a search can find: offer it (the search gathers its presses).
-            if crate::recover::engine_for(protocol, shown).is_some() {
-                ui.add_space(4.0);
-                if ui.button("Recover key").on_hover_text("Find this remote's key from several presses of it, as KAT does; then it decodes and sends").clicked() {
-                    *recover = true;
-                }
+            if can.recoverable
+                && ui.button("Recover key").on_hover_text("Find this remote's key from several presses of it, as KAT does; then it decodes and sends").clicked()
+            {
+                *recover = true;
             }
-            return;
+            return false;
         }
         (None, None) if enc.is_release => {
             quiet(ui, "This is what the remote sends when a button is let go. A press of it is needed to go on from.");
-            return;
+            return false;
         }
         (None, None) => {
             quiet(ui, "This press came in damaged, its check fails: no code is built on it.");
-            return;
+            return false;
         }
     };
     if can.rolls {
         goes_on_from(ui, codes, at, press, &base, enc.is_damaged || enc.is_release, radio, p);
     }
-    // Why it cannot go out just now (nothing on the air; a frequency; a radio that transmits).
+    // Why it cannot go out just now (something on the air; a frequency; a radio that transmits).
     let why = if !idle {
-        Some("A signal is on the air — wait for it to finish.".to_string())
-    } else if a.hz().is_none() {
+        Some("Something is on the air. Wait until it has gone out.".to_string())
+    } else if no_frequency {
         Some("This is no frequency.".to_string())
     } else {
         radio.send_problem()
     };
-    let blocked = why.is_some();
+    let free = why.is_none();
     let mut want: Option<tx::Want> = None;
-    let words = if can.rolls { "Send next code" } else { "Send its code" };
-    let next = Button::new(RichText::new(words).font(bold(15.0)).color(if blocked { p.subtext } else { p.on_accent }))
-        .fill(if blocked { p.surface0 } else { p.peach })
-        .stroke(Stroke::NONE);
-    let mut next = wide(ui, !blocked, next, 40.0);
-    next = match &why {
-        Some(why) => next.on_disabled_hover_text(why),
-        None if can.rolls => next.on_hover_text("The remote's own next rolling code, of the button of this press"),
-        None => next.on_hover_text("A fixed code: the remote sends the same with every press"),
+    let next = transmit(ui, p, if can.rolls { "Send next code" } else { "Send its code" }, true, free, true);
+    let of = enc.shown.button.filter(|_| !enc.is_release).map(|b| tx::button_of(&enc.protocol, &enc.shown, b));
+    let next = match (&why, &of) {
+        (Some(why), _) => next.on_disabled_hover_text(why),
+        (None, Some(of)) if can.rolls => next.on_hover_text(format!("Sends {of}, the button of the press on screen, with the code that comes next")),
+        (None, _) if can.rolls => next.on_hover_text("Sends the code that comes next"),
+        (None, _) => next.on_hover_text("A fixed code: the remote sends the same with every press"),
     };
     if next.clicked() {
         want = Some(tx::Want::Next);
     }
     if !can.buttons.is_empty() {
-        ui.add_space(2.0);
+        // The ones with a name first, by that; what the encoder could send besides is out of the way.
+        let (mut named, others): (Vec<&tx::Button>, Vec<&tx::Button>) = can.buttons.iter().partition(|b| !b.label.starts_with("Btn 0x"));
+        if crate::remotes::is_numbered(&named) {
+            named.sort_by(|a, b| a.label.cmp(&b.label));
+        }
+        let (first, more) = if named.is_empty() { others.split_at(others.len().min(4)) } else { (&named[..], &others[..]) };
+        ui.label(RichText::new("Or one of its buttons").color(p.subtext));
         ui.horizontal_wrapped(|ui| {
-            for b in &can.buttons {
-                let mut button = ui.add_enabled(!blocked, Button::new(b.label.as_str()));
-                if let Some(why) = &why {
-                    button = button.on_disabled_hover_text(why);
-                }
+            ui.spacing_mut().item_spacing.x = 6.0;
+            for b in first {
+                let button = transmit(ui, p, &b.label, false, free, false);
+                let button = match &why {
+                    Some(why) => button.on_disabled_hover_text(why),
+                    None => button.on_hover_text(format!("Sends {}{}, at once", b.label, if can.rolls { " with the next code" } else { "" })),
+                };
                 if button.clicked() {
                     want = Some(tx::Want::Button(b.code));
                 }
+            }
+            if !more.is_empty() {
+                ui.menu_button("More", |ui| {
+                    ui.label(RichText::new("Codes its buttons could have.").color(p.subtext));
+                    ui.horizontal_wrapped(|ui| {
+                        ui.set_max_width(250.0);
+                        for b in more {
+                            if transmit(ui, p, &b.label, false, free, false).clicked() {
+                                want = Some(tx::Want::Button(b.code));
+                                ui.close();
+                            }
+                        }
+                    });
+                });
             }
         });
     }
@@ -1130,6 +1221,7 @@ fn encoder(ui: &mut Ui, a: &mut Attempt, radio: &mut Radio, codes: &mut Codes, a
             radio.shared().trouble.push(e);
         }
     }
+    true
 }
 
 /// Which code of the remote was the last, and another choice: a receiver takes each of them once, and only one after the

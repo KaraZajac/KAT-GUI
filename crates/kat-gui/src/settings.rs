@@ -34,7 +34,9 @@ fn look(dir: &Path) -> Vec<Option<Held>> {
     files::look(dir).into_iter().map(|(_, held)| held).collect()
 }
 
-pub fn show(ui: &mut Ui, desk: &mut Desk, news: &mut News, p: &Palette) {
+/// Whether the list of the keyboard's keys is to be shown.
+pub fn show(ui: &mut Ui, desk: &mut Desk, news: &mut News, p: &Palette) -> bool {
+    let mut keys = false;
     Panel::right("settings-side").exact_size(360.0).resizable(false).frame(egui::Frame::new().fill(p.mantle).inner_margin(Margin::same(18))).show(ui, |ui| {
         ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| side(ui, desk, p));
     });
@@ -43,6 +45,10 @@ pub fn show(ui: &mut Ui, desk: &mut Desk, news: &mut News, p: &Palette) {
         ui.label(RichText::new("Settings").font(bold(28.0)));
         about(ui, p);
         news.settings(ui, p);
+        ui.horizontal(|ui| {
+            keys = ui.button("Keyboard shortcuts").clicked();
+            ui.label(RichText::new("Or press F1 anywhere").color(p.subtext));
+        });
         ui.add_space(10.0);
         ui.horizontal(|ui| {
             ui.label(RichText::new("Key files").font(bold(16.0)));
@@ -77,6 +83,7 @@ pub fn show(ui: &mut Ui, desk: &mut Desk, news: &mut News, p: &Palette) {
             }
         }
     });
+    keys
 }
 
 /// What is in a file, in a few words, and whether something is wrong with it.
@@ -163,8 +170,13 @@ fn side(ui: &mut Ui, desk: &mut Desk, p: &Palette) {
 }
 
 /// Show a folder in the system's own window for files.
-fn open(dir: &Path) -> Result<(), String> {
+pub fn open(dir: &Path) -> Result<(), String> {
     std::fs::create_dir_all(dir).map_err(|e| format!("{} cannot be made: {e}", dir.display()))?;
+    show_file(dir)
+}
+
+/// Show a file with the program the system has for it.
+pub fn show_file(dir: &Path) -> Result<(), String> {
     let program = if cfg!(windows) { "explorer" } else if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
     std::process::Command::new(program).arg(dir).spawn().map(drop).map_err(|e| format!("{} did not open: {e}", dir.display()))
 }

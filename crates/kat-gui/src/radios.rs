@@ -96,6 +96,21 @@ impl Unit {
         if now { write() } else { drop(std::thread::spawn(write)) }
     }
 
+    /// Begin anew. What was heard up to now and is saved nowhere goes to a file in `dir` first, which is then the caller's.
+    pub fn begin_anew(&mut self, dir: Option<&Path>) -> Option<PathBuf> {
+        let (rec, now, since) = {
+            let s = self.radio.shared();
+            (s.air.live.until(s.air.now_us), (s.air.id.clone(), s.air.live.recording().bursts.len()), s.air.since)
+        };
+        let is_saved = self.kept_in.is_none() && self.kept == now;
+        let aside = dir.filter(|_| now.1 > 0 && !is_saved).map(|d| d.join(format!("{}-{}-cleared.sub", since.format("%Y%m%d-%H%M%S"), self.number)));
+        let aside = aside.filter(|path| write(&rec, path).is_ok() && path.exists());
+        self.radio.clear();
+        self.sight.forget();
+        self.is_done_with();
+        aside
+    }
+
     /// What it has heard up to now is saved elsewhere, or not wanted.
     pub fn is_done_with(&mut self) {
         if let Some(path) = self.kept_in.take() {

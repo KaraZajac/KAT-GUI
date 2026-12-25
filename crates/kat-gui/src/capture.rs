@@ -1,18 +1,26 @@
-//! The Capture screen: one recording's carrier with its bits, bytes and frames in lanes under it, and
-//! the next press lined up below.
+//! Waveform: one recording's carrier with its bits, bytes and frames in lanes under it, and another press lined up below; and
+//! beside it what the press is, in words.
 
+use crate::app::Screen;
 use crate::bench::Is;
-use crate::doc::Doc;
+use crate::doc::{Doc, Subject};
 use crate::lanes::{self, cell, NAMES, RULER};
+use crate::layout::Kind as Laid;
 use crate::library::Library;
+use crate::naming;
 use crate::protocols;
 use crate::reverse::colored;
 use crate::session;
-use crate::theme::{body, bold, facts, mono, mono_bold, tag, warning, Palette};
+use crate::story;
+use crate::theme::{self, bold, facts, mono, mono_bold, tag, warning, Palette};
 use crate::time::{length, seconds, View};
+use crate::versus::{self, Other, Shelf, With};
 use crate::wave;
+use crate::words;
 use eframe::egui::{self, Align2, Button, CentralPanel, Color32, CursorIcon, Key, Margin, Panel, Pos2, Rect, RichText, ScrollArea, Sense, Stroke, Ui};
+use kat_core::analysis::reverse::Bit;
 use kat_core::lines::Line;
+use kat_core::parts::Part;
 use kat_core::recording::Kind;
 use std::rc::Rc;
 
@@ -21,21 +29,23 @@ use std::rc::Rc;
 const BIT_BOX: f64 = 7.0;
 const LANE: f32 = 44.0;
 /// Room for the whole session under the lanes.
-const OVERVIEW: f32 = 118.0;
+const OVERVIEW: f32 = 78.0;
 
 /// What a button of the screen leads to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Go {
-    /// Change the press in view, and send it.
-    Edit,
+    /// See it on another screen.
+    See(Screen),
     /// Save it to a file of its own.
     Save,
     /// Read about this protocol.
     Protocol(String),
+    /// Say which buttons the presses from this one on were.
+    Name(usize),
 }
 
-/// `saves`: there is a folder to save to.
-pub fn show(ui: &mut Ui, doc: &mut Doc, library: &Library, p: &Palette, saves: bool) -> Option<Go> {
+/// `saves`: there is a folder to save to. `others`: the other recordings that are open.
+pub fn show(ui: &mut Ui, doc: &mut Doc, others: &[Shelf], library: &Library, p: &Palette, saves: bool) -> Option<Go> {
     let mut go = None;
     Panel::right("capture-side")
         .exact_size(292.0)
@@ -54,7 +64,7 @@ pub fn show(ui: &mut Ui, doc: &mut Doc, library: &Library, p: &Palette, saves: b
         }
         ui.spacing_mut().item_spacing.y = 0.0;
         keys(ui, doc);
-        go = tools(ui, doc, p, saves).or(go.take());
+        go = tools(ui, doc, others, p, saves).or(go.take());
         lanes(ui, doc, p);
         overview(ui, doc, p);
     });
@@ -81,7 +91,7 @@ pub fn saved_key(ui: &mut Ui, doc: &Doc, p: &Palette) {
         facts(ui, p, "key", &rows);
         if kat_core::protocols::gate_buttons::is_gate(&f.protocol) {
             ui.add_space(8.0);
-            ui.add(egui::Label::new(RichText::new("A receiver learns it like any remote: put the receiver into its learning mode, then send the code on Edit.").color(p.subtext)).wrap());
+            ui.add(egui::Label::new(RichText::new("A receiver learns it like any remote: put the receiver into its learning mode, then send the code on Edit and send.").color(p.subtext)).wrap());
         }
     });
 }
@@ -91,54 +101,43 @@ fn keys(ui: &mut Ui, doc: &mut Doc) {
         return;
     }
     let total = doc.total();
-    let (closer, further, before, after) = ui.input(|i| {
-        (i.key_pressed(Key::Plus) || i.key_pressed(Key::Equals), i.key_pressed(Key::Minus), i.key_pressed(Key::ArrowLeft), i.key_pressed(Key::ArrowRight))
-    });
+    let (closer, further) = ui.input(|i| (i.key_pressed(Key::Plus) || i.key_pressed(Key::Equals), i.key_pressed(Key::Minus)));
     if closer {
         doc.view.zoom(0.5, 0.5, total);
     }
     if further {
         doc.view.zoom(2.0, 0.5, total);
     }
-    if let Some(press) = doc.press() {
-        if before && press > 0 {
-            doc.go_to(press - 1);
-        }
-        if after && press + 1 < doc.rec.presses.len() {
-            doc.go_to(press + 1);
-        }
-    }
 }
 
-fn tools(ui: &mut Ui, doc: &mut Doc, p: &Palette, saves: bool) -> Option<Go> {
+fn tools(ui: &mut Ui, doc: &mut Doc, others: &[Shelf], p: &Palette, saves: bool) -> Option<Go> {
     let total = doc.total();
     let mut go = None;
-    egui::Frame::new().inner_margin(Margin::symmetric(16, 10)).show(ui, |ui| {
+    egui::Frame::new().inner_margin(Margin::symmetric(16, 9)).show(ui, |ui| {
         ui.spacing_mut().item_spacing.y = 6.0;
         ui.horizontal_wrapped(|ui| {
-            let press = doc.press();
-            if ui.button("Zoom out").clicked() {
+            let part = doc.part(ui.ctx());
+            if ui.button("Zoom out").on_hover_text("Or the minus key, or the wheel").clicked() {
                 doc.view.zoom(2.0, 0.5, total);
             }
-            if ui.button("Zoom in").clicked() {
+            if ui.button("Zoom in").on_hover_text("Or the plus key, or the wheel").clicked() {
                 doc.view.zoom(0.5, 0.5, total);
             }
-            if ui.add_enabled(press.is_some(), Button::new("One burst")).clicked() {
-                doc.show_burst(press.unwrap_or(0));
+            for (name, about, whole) in [("One burst", "One copy of what the remote sends with a press", false), ("One press", "Every copy it sends with this press", true)] {
+                if !ui.add_enabled(part.is_some(), Button::new(name)).on_hover_text(about).clicked() {
+                    continue;
+                }
+                match part.as_ref().map(|p| (p, p.press)) {
+                    Some((_, Some(press))) if whole => doc.show_press(press),
+                    Some((_, Some(press))) => doc.show_burst(press),
+                    Some((part, None)) => doc.show_part(part, whole),
+                    None => {}
+                }
             }
-            if ui.add_enabled(press.is_some(), Button::new("One press")).clicked() {
-                doc.show_press(press.unwrap_or(0));
-            }
-            if ui.button("Everything").clicked() {
+            if ui.button("Everything").on_hover_text("The whole recording").clicked() {
                 doc.view = View::all(total);
             }
-            let fill = if doc.compare { p.tint(p.peach, 0.28) } else { p.base };
-            if ui.add_enabled(doc.rec.presses.len() > 1, Button::new("Compare with next press").fill(fill)).clicked() {
-                doc.compare = !doc.compare;
-            }
-            if ui.button("Change and send").on_hover_text("Change its bits, or send it as it is").clicked() {
-                go = Some(Go::Edit);
-            }
+            compare(ui, doc, others, p);
             if ui.add_enabled(saves, Button::new("Save press")).on_hover_text("To a file of its own: a .fob of KAT, or a .sub for a Flipper").clicked() {
                 go = Some(Go::Save);
             }
@@ -148,43 +147,63 @@ fn tools(ui: &mut Ui, doc: &mut Doc, p: &Palette, saves: bool) -> Option<Go> {
     go
 }
 
-/// The frame of the next press that stands where `frame` does in its own, and how much later it is.
-struct Partner {
-    press: usize,
-    frame: usize,
+/// The button that draws another press below this one, and the list to choose it from.
+fn compare(ui: &mut Ui, doc: &mut Doc, others: &[Shelf], p: &Palette) {
+    let Some(own) = doc.shelf(ui.ctx()) else { return };
+    let on = !matches!(doc.with, With::Nothing);
+    let fill = if on { p.tint(p.peach, 0.28) } else { p.base };
+    let any = own.parts.len() > 1 || others.iter().any(|o| !o.parts.is_empty());
+    let button = ui.add_enabled(on || any, Button::new("Compare").fill(fill)).on_hover_text("Draw another press below this one, and see what is different");
+    if button.on_disabled_hover_text("There is no other press, here or in another open recording").clicked() {
+        doc.with = if on { With::Nothing } else { With::Next };
+    }
+    if !on {
+        return;
+    }
+    let name = doc.compared(ui.ctx()).map_or_else(|| "with ...".to_string(), |o| format!("with {}", o.name));
+    let part = doc.part(ui.ctx());
+    let place = part.and_then(|part| own.parts.iter().position(|o| *o == part));
+    let with = doc.with.clone();
+    let picked = ui.menu_button(name, |ui| versus::choose(ui, &with, &own, others, place));
+    picked.response.on_hover_text("Choose another press, of this recording or of another open one");
+    if let Some(with) = picked.inner.flatten() {
+        doc.with = with;
+    }
+}
+
+/// The press that is compared with the one on screen, as it is drawn below it.
+struct Below {
+    other: Rc<Other>,
+    /// The bits of both, where a decoder reads them: of the one on screen, and of the other.
+    lines: Option<(Rc<Line>, Rc<Line>)>,
+    /// How much later the other is than this one (µs).
     later: f64,
 }
 
-fn partner(doc: &mut Doc) -> Option<Partner> {
-    let press = doc.press()?;
-    let last = doc.rec.presses.len() - 1;
-    let other = if press < last { press + 1 } else { press.checked_sub(1)? };
-    let frame = doc.frame_in_view(press)?;
-    let place = doc.rec.presses[press].frames.iter().position(|&i| i == frame)?;
-    let there = &doc.rec.presses[other].frames;
-    let partner = *there.get(place).or(there.last())?;
-    // Line up the first bits when both are known, else the frames.
-    let start = |doc: &mut Doc, i: usize| {
-        let bits = doc.line(i).and_then(|l| l.frame().first().map(|s| s.start_us));
-        (bits, doc.rec.frames[i].start_us)
-    };
-    let (a, b) = (start(doc, frame), start(doc, partner));
-    let later = match (a.0, b.0) {
-        (Some(a), Some(b)) => b as f64 - a as f64,
-        _ => b.1 as f64 - a.1 as f64,
-    };
-    Some(Partner { press: other, frame: partner, later })
+/// The copy of the other press that comes in the place the one in view has among its own.
+fn below(ui: &Ui, doc: &mut Doc) -> Option<Below> {
+    let other = doc.compared(ui.ctx())?;
+    let part = doc.part(ui.ctx())?;
+    let (mine, theirs) = (versus::copies(&doc.rec, &part), versus::copies(&other.rec, &other.part));
+    let place = doc.copy_in_view(&mine)?;
+    let (a, b) = (&mine[place], theirs.get(place).or(theirs.last())?);
+    let (line_a, line_b) = (a.1.and_then(|i| doc.line(i)), b.1.and_then(|i| other.line(i)));
+    let later = versus::later((&doc.rec, &a.0, line_a.as_deref()), (&other.rec, &b.0, line_b.as_deref()));
+    Some(Below { lines: line_a.zip(line_b), later, other })
 }
 
 fn lanes(ui: &mut Ui, doc: &mut Doc, p: &Palette) {
     let height = (ui.available_height() - OVERVIEW).max(260.0);
     let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), height), Sense::hover());
-    let partner = doc.compare.then(|| partner(doc)).flatten();
+    let below = below(ui, doc);
     // The carriers share the height the other lanes leave.
     let shown = [("Bits", p.blue, doc.lanes.bits), ("Bytes", p.green, doc.lanes.bytes), ("Fields", p.yellow, doc.lanes.fields), ("Frame", p.teal, doc.lanes.frame)];
-    let fixed = RULER + LANE * (shown.len() + usize::from(partner.is_some())) as f32;
+    let has_bits = below.as_ref().is_some_and(|b| b.lines.is_some());
+    // (Its bytes only where there is room for all of it.)
+    let more = if !has_bits { 0 } else if height > 560.0 { 2 } else { 1 };
+    let fixed = RULER + LANE * (shown.len() + more) as f32;
     let left = (height - fixed).max(100.0);
-    let tall = if partner.is_some() { left * 0.55 } else { left };
+    let tall = if below.is_some() { left * 0.55 } else { left };
     let mut top = rect.top() + RULER;
     let mut lane = |h: f32| {
         let r = Rect::from_min_max(Pos2::new(rect.left(), top), Pos2::new(rect.right(), top + h));
@@ -193,7 +212,7 @@ fn lanes(ui: &mut Ui, doc: &mut Doc, p: &Palette) {
     };
     let carrier = lane(tall);
     let decoded: Vec<Rect> = shown.iter().map(|_| lane(LANE)).collect();
-    let next = partner.as_ref().map(|_| (lane(left - tall), lane(LANE)));
+    let next = below.as_ref().map(|_| (lane(left - tall), (0..more).map(|_| lane(LANE)).collect::<Vec<_>>()));
 
     let body = Rect::from_min_max(Pos2::new(rect.left() + NAMES, rect.top()), rect.max);
     let response = ui.interact(body, ui.scope_id().with("carrier"), Sense::click_and_drag()).on_hover_cursor(CursorIcon::Crosshair);
@@ -202,21 +221,29 @@ fn lanes(ui: &mut Ui, doc: &mut Doc, p: &Palette) {
     let painter = ui.painter_at(rect);
     let mut all = vec![carrier];
     all.extend(&decoded);
-    all.extend(next.iter().flat_map(|(a, b)| [*a, *b]));
+    all.extend(next.iter().flat_map(|(a, b)| std::iter::once(*a).chain(b.iter().copied())));
     lanes::frame(&painter, p, &doc.view, rect, &all);
-    let press = doc.press();
-    let which = |i: Option<usize>| i.map_or_else(String::new, |i| format!("press {}", i + 1));
-    lanes::name(&painter, p, carrier, "Carrier", &which(press));
-    if let (Some((a, b)), Some(other)) = (next, &partner) {
-        lanes::name(&painter, p, a, "Carrier", &which(Some(other.press)));
-        lanes::name(&painter, p, b, "Bytes", "");
+    let part = doc.part(ui.ctx());
+    let place = part.as_ref().and_then(|part| doc.parts(ui.ctx())?.iter().position(|o| o == part));
+    let which = place.zip(part).map_or_else(String::new, |(i, part)| format!("{} {}", if part.press.is_some() { "press" } else { "signal" }, i + 1));
+    lanes::name(&painter, p, carrier, "Carrier", &which);
+    words::explain_at(ui, lanes::name_at(carrier), "Carrier");
+    if let (Some((a, more)), Some(b)) = (&next, &below) {
+        lanes::name(&painter, p, *a, "Carrier", b.other.name.split(',').next().unwrap_or_default());
+        for (lane, title) in more.iter().zip(["Bits", "Bytes"]) {
+            lanes::name(&painter, p, *lane, title, "");
+        }
     }
     for ((title, color, on), r) in shown.iter().zip(&decoded) {
         toggle(ui, doc, p, title, *color, *on, *r);
     }
 
     let draw = painter.with_clip_rect(body.intersect(ui.clip_rect()));
-    let line_of = |lane: Rect| Rect::from_x_y_ranges(body.x_range(), lane.top() + 46.0..=(lane.bottom() - 20.0).max(lane.top() + 60.0));
+    let line_of = |lane: Rect| {
+        // (Room for the width of a pulse over it, where there is some.)
+        let (over, under) = if lane.height() > 96.0 { (46.0, 20.0) } else { (10.0, 9.0) };
+        Rect::from_x_y_ranges(body.x_range(), lane.top() + over..=(lane.bottom() - under).max(lane.top() + over + 4.0))
+    };
     let trace = line_of(carrier);
     let view = doc.view;
     // The pulse under the pointer, and its width.
@@ -231,19 +258,25 @@ fn lanes(ui: &mut Ui, doc: &mut Doc, p: &Palette) {
         }
     }
     wave::draw(&draw, &doc.rec, &view, trace, p.mauve, 1.8);
-    decoded_lanes(&draw, doc, p, &view, body, &[decoded[0], decoded[1], decoded[3]], [shown[0].2, shown[1].2, shown[3].2]);
-    if doc.lanes.fields {
-        fields(ui, &draw, doc, p, &view, body, decoded[2]);
-    }
-    if let (Some((a, b)), Some(other)) = (next, partner) {
-        let shifted = View { start: view.start + other.later, width: view.width };
-        wave::draw(&draw, &doc.rec, &shifted, line_of(a), p.peach, 1.8);
-        let mine: Vec<u8> = press.and_then(|i| doc.frame_in_view(i)).and_then(|i| doc.line(i)).map(|l| l.bytes().iter().map(|b| b.value).collect()).unwrap_or_default();
-        if let Some(line) = doc.line(other.frame) {
-            // From the end: the first bytes of either can be missing.
-            let later = mine.len() as isize - line.bytes().len() as isize;
-            let same = |i: usize, v: u8| usize::try_from(i as isize + later).ok().and_then(|k| mine.get(k)) == Some(&v);
-            bytes(&draw, p, &line, &shifted, body, b, &|i, v| if same(i, v) { p.green } else { p.peach });
+    let more = on_the_bench(ui, &draw, doc, p, &view, body, &decoded, [shown[0].2, shown[1].2, shown[2].2]);
+    decoded_lanes(&draw, doc, p, &view, body, &[decoded[0], decoded[1], decoded[3]], [shown[0].2, shown[1].2, shown[3].2], &more);
+    if let (Some((a, more)), Some(b)) = (next, below) {
+        let shifted = View { start: view.start + b.later, width: view.width };
+        wave::draw(&draw, &b.other.rec, &shifted, line_of(a), p.peach, 1.8);
+        if let Some((mine, line)) = &b.lines {
+            // What is different is orange, what is not is quiet.
+            let same = |i: usize| versus::is_same(mine, line, i) != Some(false);
+            if let Some(lane) = more.first() {
+                let (all, different) = versus::count(mine, line);
+                bits(&draw, p, line, &shifted, body, *lane, &format!("{different} of {all} bits different"), &|i| if same(i) { p.surface2 } else { p.peach });
+            }
+            if let Some(lane) = more.get(1) {
+                let bytes_a: Vec<u8> = mine.bytes().iter().map(|b| b.value).collect();
+                // From the end: the first bytes of either can be missing.
+                let later = bytes_a.len() as isize - line.bytes().len() as isize;
+                let same = |i: usize, v: u8| usize::try_from(i as isize + later).ok().and_then(|k| bytes_a.get(k)) == Some(&v);
+                bytes(&draw, p, line, &shifted, body, *lane, &|i, v| if same(i, v) { p.surface2 } else { p.peach });
+            }
         }
     }
 }
@@ -276,8 +309,8 @@ fn navigate(ui: &Ui, doc: &mut Doc, response: &egui::Response, body: Rect) {
 /// A decoded lane's name, which shows and hides it.
 fn toggle(ui: &mut Ui, doc: &mut Doc, p: &Palette, title: &str, color: Color32, on: bool, lane: Rect) {
     let rect = Rect::from_min_size(lane.min + egui::vec2(6.0, 6.0), egui::vec2(NAMES - 12.0, lane.height() - 12.0));
-    let response = ui.interact(rect, ui.scope_id().with(("lane", title)), Sense::click()).on_hover_text(if on { "Hide" } else { "Show" });
-    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, on, title));
+    let response = ui.interact(rect, ui.scope_id().with(("lane", title)), Sense::click()).on_hover_text(format!("{}.\nClick to {} it", words::about(title).unwrap_or(title), if on { "hide" } else { "show" }));
+    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, on, format!("{title} lane")));
     let painter = ui.painter_at(lane);
     if response.hovered() {
         painter.rect_filled(rect, 6.0, p.surface0);
@@ -297,7 +330,9 @@ fn toggle(ui: &mut Ui, doc: &mut Doc, p: &Palette, title: &str, color: Color32, 
     }
 }
 
-fn decoded_lanes(draw: &egui::Painter, doc: &mut Doc, p: &Palette, view: &View, body: Rect, rects: &[Rect], on: [bool; 3]) {
+/// `more`: how many bits were sent behind those of a frame, by when these end (µs).
+#[allow(clippy::too_many_arguments)]
+fn decoded_lanes(draw: &egui::Painter, doc: &mut Doc, p: &Palette, view: &View, body: Rect, rects: &[Rect], on: [bool; 3], more: &[(f64, usize)]) {
     let rec = doc.rec.clone();
     let from = rec.frames.partition_point(|f| (f.end_us as f64) < view.start);
     for (i, f) in rec.frames.iter().enumerate().skip(from).take_while(|(_, f)| (f.start_us as f64) < view.end() + 1e6) {
@@ -315,11 +350,11 @@ fn decoded_lanes(draw: &egui::Painter, doc: &mut Doc, p: &Palette, view: &View, 
         }
         let line = doc.line(i);
         if on[2] {
-            parts(draw, p, f, line.as_ref(), view, body, whole(rects[2]));
+            parts(draw, p, f, line.as_ref(), view, body, whole(rects[2]), more);
         }
         let Some(line) = line else { continue };
         if on[0] {
-            bits(draw, p, &line, view, body, rects[0]);
+            bits(draw, p, &line, view, body, rects[0], &format!("{} bits", line.frame().len()), &|_| p.blue);
         }
         if on[1] {
             bytes(draw, p, &line, view, body, rects[1], &|_, _| p.green);
@@ -327,38 +362,69 @@ fn decoded_lanes(draw: &egui::Painter, doc: &mut Doc, p: &Palette, view: &View, 
     }
 }
 
-/// What the bits are, as Reverse has them: the fields with a name, the checksums and whether they hold, and what the others
-/// do from press to press. For a signal that no decoder reads as well.
-fn fields(ui: &Ui, draw: &egui::Painter, doc: &mut Doc, p: &Palette, view: &View, body: Rect, lane: Rect) {
-    let Some(topic) = doc.topic(ui.ctx()) else { return };
-    let Some(taken) = doc.take_bench(ui.ctx(), topic) else { return };
-    let Some(mut b) = taken else { return };
+/// What the bits are, as the screen Bits has them: the fields with a name, the checksums and whether they hold, and what the
+/// others do from press to press. For a signal that no decoder reads as well. And the bits that were sent beside those the
+/// decoder reads, quiet, in the lanes `rects` of the bits, the bytes and the fields. How many are behind each frame, by when
+/// that ends (µs).
+#[allow(clippy::too_many_arguments)]
+fn on_the_bench(ui: &Ui, draw: &egui::Painter, doc: &mut Doc, p: &Palette, view: &View, body: Rect, rects: &[Rect], on: [bool; 3]) -> Vec<(f64, usize)> {
+    let mut more = Vec::new();
+    let Some(topic) = doc.topic(ui.ctx()) else { return more };
+    let Some(taken) = doc.take_bench(ui.ctx(), topic) else { return more };
+    let Some(mut b) = taken else { return more };
     b.look_for_checks(ui.ctx());
     let rec = doc.rec.clone();
     let shown = colored(&b, p);
-    let y = lane.top() + 6.0..=lane.bottom() - 6.0;
-    let at = |from: f64, to: f64| Rect::from_x_y_ranges(view.x(from, body)..=view.x(to, body), y.clone());
+    let at = |lane: Rect, from: f64, to: f64| Rect::from_x_y_ranges(view.x(from, body)..=view.x(to, body), lane.top() + 6.0..=lane.bottom() - 6.0);
     for row in 0..b.slices.len() {
         let pulses = b.slices[row].pulses.clone();
         let (from, to) = (rec.starts[pulses.start] as f64, rec.starts[pulses.end] as f64);
         if to < view.start || from > view.end() {
             continue;
         }
-        if at(from, to).width() < 60.0 {
-            cell(draw, p, at(from, to), p.surface2, "", mono(12.0));
+        if at(rects[2], from, to).width() < 60.0 {
+            if on[2] {
+                cell(draw, p, at(rects[2], from, to), p.surface2, "", mono(12.0));
+            }
             continue;
         }
+        let own = doc.read_of(&mut b, row);
         let (bits, first) = (b.places(&rec, row), b.table.rows[row].at);
+        let known = b.table.rows[row].known();
+        if let Some(o) = own.filter(|o| o.last + 1 < bits.len()) {
+            more.push((bits[o.last].1, bits.len() - 1 - o.last));
+        }
+        let (before, behind) = own.map_or((0..0, 0..bits.len()), |o| (0..o.first, o.last + 1..bits.len()));
+        if on[0] {
+            for run in [before, behind.clone()] {
+                beside(draw, p, &bits[run.clone()], &known[run], view, body, rects[0]);
+            }
+        }
+        if on[1] {
+            for i in behind.step_by(8) {
+                let end = (i + 8).min(bits.len());
+                let r = at(rects[1], bits[i].0, bits[end - 1].1).shrink2(egui::vec2(0.75, 0.0));
+                let value: Option<Vec<bool>> = known[i..end].iter().copied().collect();
+                cell(draw, p, r, p.surface2, &value.map_or("?".into(), |v| crate::bench::written(&v)), mono_bold(15.0));
+            }
+        }
+        if !on[2] {
+            continue;
+        }
         let place = |c: usize| c.checked_sub(first).and_then(|i| bits.get(i));
         for (f, color) in &shown {
             let (Some(a), Some(z)) = (place(f.first.max(first)), place(f.last)) else { continue };
-            let r = at(a.0, z.1).shrink2(egui::vec2(0.75, 0.0));
+            let r = at(rects[2], a.0, z.1).shrink2(egui::vec2(0.75, 0.0));
             if r.right() < body.left() || r.left() > body.right() {
                 continue;
             }
             let value = b.value(row, (f.first, f.last));
-            // A checksum says whether it holds here.
-            let holds = if let Is::Check(i) = f.is { b.holds(row, i) } else { None };
+            // A checksum says whether it holds here: KAT-GUI's own, or as the decoder has it.
+            let holds = match f.is {
+                Is::Check(i) => b.holds(row, i),
+                Is::Laid(i) if b.laid[i].kind == Laid::Check => rec.frames.iter().find(|f| f.pulses.start < pulses.end && f.pulses.end > pulses.start).and_then(|f| f.check),
+                _ => None,
+            };
             let (color, mark) = match holds {
                 Some(true) => (p.green, " holds"),
                 Some(false) => (p.red, " fails"),
@@ -373,32 +439,62 @@ fn fields(ui: &Ui, draw: &egui::Painter, doc: &mut Doc, p: &Palette, view: &View
         }
     }
     doc.put_back(topic, b, false);
+    more
 }
 
-fn bits(draw: &egui::Painter, p: &Palette, line: &Line, view: &View, body: Rect, lane: Rect) {
+/// Bits that are not the decoder's: `places` is when each begins and ends (µs).
+fn beside(draw: &egui::Painter, p: &Palette, places: &[(f64, f64)], bits: &[Bit], view: &View, body: Rect, lane: Rect) {
+    let (Some(first), Some(last)) = (places.first(), places.last()) else { return };
+    let y = lane.top() + 8.0..=lane.bottom() - 8.0;
+    let at = |from: f64, to: f64| Rect::from_x_y_ranges(view.x(from, body)..=view.x(to, body), y.clone());
+    let all = at(first.0, last.1);
+    if f64::from(all.width()) / (places.len() as f64) < BIT_BOX {
+        cell(draw, p, all.shrink2(egui::vec2(0.75, 0.0)), p.surface2, &format!("{} bit{}", places.len(), if places.len() == 1 { "" } else { "s" }), mono(13.0));
+        return;
+    }
+    for (place, bit) in places.iter().zip(bits) {
+        let r = at(place.0, place.1);
+        if r.right() < body.left() || r.left() > body.right() {
+            continue;
+        }
+        if *bit == Some(true) {
+            draw.rect_filled(r, 0.0, p.tint(p.surface2, 0.4));
+        }
+        draw.vline(r.left(), r.y_range(), Stroke::new(1.0, p.surface2));
+        if r.width() >= 9.0 {
+            draw.text(r.center(), Align2::CENTER_CENTER, match bit { Some(true) => "1", Some(false) => "0", None => "?" }, mono(13.0), p.subtext);
+        }
+    }
+    draw.vline(all.right(), y, Stroke::new(1.0, p.surface2));
+}
+
+/// The bits of a frame, each in its colour; `all_of_them`: what is said where they are too small to be drawn.
+#[allow(clippy::too_many_arguments)]
+fn bits(draw: &egui::Painter, p: &Palette, line: &Line, view: &View, body: Rect, lane: Rect, all_of_them: &str, color: &dyn Fn(usize) -> Color32) {
     let all = line.frame();
     let (Some(first), Some(last)) = (all.first(), all.last()) else { return };
     let y = lane.top() + 8.0..=lane.bottom() - 8.0;
     let wide = (last.end_us - first.start_us) as f64 / all.len() as f64 / view.width * f64::from(body.width());
     if wide < BIT_BOX {
         let r = Rect::from_x_y_ranges(view.x(first.start_us as f64, body)..=view.x(last.end_us as f64, body), y);
-        cell(draw, p, r, p.blue, &format!("{} bits", all.len()), mono(13.0));
+        cell(draw, p, r, p.blue, all_of_them, mono(13.0));
         return;
     }
-    for s in all {
+    for (i, s) in all.iter().enumerate() {
+        let color = color(i);
         let r = Rect::from_x_y_ranges(view.x(s.start_us as f64, body)..=view.x(s.end_us as f64, body), y.clone());
         if r.right() < body.left() || r.left() > body.right() {
             continue;
         }
-        if s.bit {
-            draw.rect_filled(r, 0.0, p.tint(p.blue, 0.32));
+        if s.bit || color == p.peach {
+            draw.rect_filled(r, 0.0, p.tint(color, if s.bit { 0.32 } else { 0.16 }));
         }
-        draw.vline(r.left(), r.y_range(), Stroke::new(1.0, p.blue));
+        draw.vline(r.left(), r.y_range(), Stroke::new(1.0, color));
         if r.width() >= 9.0 {
             draw.text(r.center(), Align2::CENTER_CENTER, if s.bit { "1" } else { "0" }, mono(13.0), p.text);
         }
     }
-    draw.vline(view.x(last.end_us as f64, body), y, Stroke::new(1.0, p.blue));
+    draw.vline(view.x(last.end_us as f64, body), y, Stroke::new(1.0, color(all.len() - 1)));
 }
 
 fn bytes(draw: &egui::Painter, p: &Palette, line: &Line, view: &View, body: Rect, lane: Rect, color: &dyn Fn(usize, u8) -> Color32) {
@@ -418,7 +514,8 @@ fn bytes(draw: &egui::Painter, p: &Palette, line: &Line, view: &View, body: Rect
 }
 
 /// What a frame is made of: the lead-in before its first bit, the bits, and what follows them.
-fn parts(draw: &egui::Painter, p: &Palette, f: &kat_core::recording::Frame, line: Option<&Rc<Line>>, view: &View, body: Rect, whole: Rect) {
+#[allow(clippy::too_many_arguments)]
+fn parts(draw: &egui::Painter, p: &Palette, f: &kat_core::recording::Frame, line: Option<&Rc<Line>>, view: &View, body: Rect, whole: Rect, more: &[(f64, usize)]) {
     let name = |bits: usize| format!("{}, {bits} bits", f.protocol);
     let Some((first, last)) = line.and_then(|l| Some((l.frame().first()?.start_us, l.frame().last()?.end_us))) else {
         cell(draw, p, whole, p.teal, &name(f.signal.data_count_bit), bold(13.0));
@@ -437,12 +534,20 @@ fn parts(draw: &egui::Painter, p: &Palette, f: &kat_core::recording::Frame, line
     // Bits that are not the decoder's own are the ones on the air: say so.
     let own = line.is_some_and(|l| l.matched);
     part(first, last, p.teal, &if own { name(count) } else { format!("{} as sent", name(count)) });
-    if f.end_us > last + 1_000 {
-        part(last, f.end_us, p.surface2, "");
+    // What the decoder leaves out is no secret: a checksum it does not count among the frame's bits, or the next frame's
+    // beginning.
+    let behind = more.iter().find(|m| (m.0 - last as f64).abs() < 1_500.0).map(|m| m.1);
+    if f.end_us > last + 1_000 || behind.is_some() {
+        let words = match behind {
+            Some(1) => "1 more bit".to_string(),
+            Some(n) => format!("{n} more bits"),
+            None => String::new(),
+        };
+        part(last, f.end_us.max(last + 1), p.surface2, &words);
     }
 }
 
-/// The whole recording, with the part on screen marked, and a button for each press.
+/// The whole recording, with the part on screen marked.
 fn overview(ui: &mut Ui, doc: &mut Doc, p: &Palette) {
     let total = doc.total();
     egui::Frame::new().inner_margin(Margin { left: 16, right: 16, top: 14, bottom: 0 }).show(ui, |ui| {
@@ -458,126 +563,131 @@ fn overview(ui: &mut Ui, doc: &mut Doc, p: &Palette) {
         let shown = Rect::from_x_y_ranges(all.x(doc.view.start, rect)..=all.x(doc.view.end(), rect), rect.y_range());
         let shown = Rect::from_center_size(shown.center(), egui::vec2(shown.width().max(5.0), shown.height()));
         painter.rect(shown, 6.0, p.mauve.gamma_multiply(0.22), Stroke::new(2.0, p.mauve), egui::StrokeKind::Inside);
+        response.on_hover_text("The whole recording. Click to go to a place in it");
+    });
+}
 
-        let chosen = doc.press();
-        let (row, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 42.0), Sense::hover());
-        // Each press by its button's name, or all of them by number where the names have no room.
-        let chips: Vec<(Rect, [String; 2])> = (0..doc.rec.presses.len())
-            .map(|i| {
-                let x = all.x(doc.rec.presses[i].start_us as f64, row);
-                let end = doc.rec.presses.get(i + 1).map_or(row.right(), |n| all.x(n.start_us as f64, row));
-                let chip = Rect::from_min_max(Pos2::new(x, row.top() + 10.0), Pos2::new((end - 5.0).min(x + 130.0).min(row.right()), row.bottom()));
-                (chip, [doc.rec.press_frame(i).map(|f| f.button_label()).unwrap_or_default(), (i + 1).to_string()])
-            })
-            .collect();
-        let font = body(13.0);
-        let wording = lanes::wording(ui.painter(), &font, 8.0, &chips);
-        let mut go = None;
-        for (i, (chip, words)) in chips.iter().enumerate() {
-            let on = Some(i) == chosen;
-            // Presses too close for a button are reached from the list on the right.
-            if !lanes::fits(ui.painter(), &font, 8.0, *chip, &words[wording]) {
-                painter_tick(ui, p, *chip, on);
-                continue;
+/// The press in view, what there is to say of it, and the notes.
+fn side(ui: &mut Ui, doc: &mut Doc, library: &Library, p: &Palette, go: &mut Option<Go>) {
+    ScrollArea::vertical().id_salt("about-the-press").auto_shrink([false, false]).show(ui, |ui| {
+        let subject = if doc.rec.kind == Kind::Key { None } else { doc.subject(ui.ctx()) };
+        let part = doc.part(ui.ctx());
+        // (While the parts are not known, and of a saved key, which has none, it is the press.)
+        let press = part.as_ref().map_or_else(|| doc.press().filter(|_| !matches!(subject, Some(Subject::Stretch(..)))), |part| part.press);
+        let mut car = None;
+        if let Some(f) = press.and_then(|i| doc.rec.press_frame(i)).cloned() {
+            let known = library.place(&f.protocol, f.remote().as_deref(), doc.id()).and_then(|i| library.remotes.get(i)).map(|r| r.car.title());
+            car = known.filter(|c| !c.is_empty()).or_else(|| doc.rec.about.as_ref().map(car_of).filter(|c| !c.is_empty()));
+            ui.label(RichText::new(part.as_ref().map_or_else(|| f.button_label(), |p| doc.name_of(p))).font(bold(28.0)));
+            if let Some(name) = library.name_of(&f.protocol, f.remote().as_deref(), doc.id()) {
+                ui.add(egui::Label::new(RichText::new(name).font(bold(16.0))).truncate());
             }
-            let button = Button::new(RichText::new(&words[wording]).font(font.clone())).fill(if on { p.tint(p.mauve, 0.28) } else { p.base }).stroke(Stroke::new(1.0, if on { p.mauve } else { p.surface1 }));
-            let response = ui.scope(|ui| { ui.spacing_mut().button_padding.x = 2.0; ui.put(*chip, button) }).inner;
-            let response = response.accessible_name(format!("Go to press {}: {}", i + 1, words[0]));
-            if response.on_hover_text(&words[0]).clicked() {
-                go = Some(i);
+            press_facts(ui, &f, car.as_deref(), p, go);
+        } else {
+            let (title, words) = match (&part, subject) {
+                (Some(part), _) => (doc.name_of(part), None),
+                (None, Some(Subject::Stretch(from, to))) if doc.stretch => ("Selected range".to_string(), Some(format!("{} to {}. Timing, Bits and Edit look at all of it.", seconds(from as f64), seconds(to as f64)))),
+                _ => ("No signal found".to_string(), Some("Nothing in this recording stands out from the noise, as far as KAT can tell. Its pulses are there to look at.".to_string())),
+            };
+            ui.label(RichText::new(title).font(bold(26.0)));
+            if let Some(words) = words {
+                ui.add(egui::Label::new(words).wrap());
             }
+            facts(ui, p, "file", &[("Frequency", format!("{:.3} MHz", f64::from(doc.rec.frequency) / 1e6)), ("Length", length(part.as_ref().map_or(doc.total(), |p| (p.end_us - p.start_us) as f64)))]);
         }
-        if let Some(i) = go {
-            doc.go_to(i);
+        if let Some(b) = below(ui, doc) {
+            let name = part.as_ref().map(|part| doc.name_of(part)).unwrap_or_default();
+            let mine = press.and_then(|i| doc.rec.press_frame(i)).map(|f| (f, name.as_str()));
+            ui.add_space(4.0);
+            versus::show(ui, p, mine, &b.other, b.lines.as_ref().map(|(a, b)| versus::count(a, b)));
+        }
+        if let Some(note) = doc.rec.note.clone() {
+            warning(ui, p, &note);
+        }
+        if matches!(&doc.rec.kind, Kind::Iq(i) if !(i.centre_stated && i.rate_stated)) {
+            session::settings(ui, doc, p);
+        }
+        if let Some(part) = part.as_ref().filter(|part| !doc.is_named(part) || doc.given(part).is_some()) {
+            which_button(ui, doc, p, part, go);
+        }
+        let told = story::now(ui, doc, car.as_deref());
+        story::show(ui, p, &told);
+        if !told.is_empty() {
+            ui.horizontal_wrapped(|ui| {
+                let ways: &[(&str, Screen)] = if press.is_some() { &[("Edit and send it", Screen::Edit), ("See its bits", Screen::Reverse)] } else { &[("Take it apart", Screen::Reverse), ("Measure it", Screen::Analysis)] };
+                for (name, screen) in ways {
+                    if ui.button(*name).clicked() {
+                        *go = Some(Go::See(*screen));
+                    }
+                }
+            });
+        }
+        ui.add_space(8.0);
+        let title = ui.label(RichText::new("Notes").font(bold(14.0)));
+        let size = egui::vec2(ui.available_width(), ui.available_height().max(84.0));
+        let edit = egui::TextEdit::multiline(&mut doc.notes.text).hint_text(RichText::new("What did you press, and where was the key?").color(p.subtext)).margin(Margin::same(10));
+        if ui.add_sized(size, edit).labelled_by(title.id).changed() {
+            doc.touch();
         }
     });
 }
 
-fn painter_tick(ui: &Ui, p: &Palette, at: Rect, on: bool) {
-    let r = Rect::from_min_size(at.min, egui::vec2(3.0, 18.0));
-    ui.painter().rect_filled(r, 1.0, if on { p.mauve } else { p.surface2 });
+/// Ask which button a press was that KAT does not read: that is how the bits of the button are found.
+fn which_button(ui: &mut Ui, doc: &mut Doc, p: &Palette, part: &Part, go: &mut Option<Go>) {
+    let Some(place) = doc.parts(ui.ctx()).and_then(|all| all.iter().position(|o| o == part)) else { return };
+    ui.add_space(6.0);
+    let given = doc.given(part).map(str::to_string);
+    ui.label(RichText::new("Which button was it?").font(bold(14.0)));
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
+        ui.spacing_mut().button_padding.x = 9.0;
+        for name in &naming::USUAL[..4] {
+            let on = given.as_deref() == Some(*name);
+            let color = theme::of_button(p, name, 0);
+            let button = Button::new(RichText::new(*name).font(theme::body(13.0))).fill(if on { p.tint(color, 0.4) } else { p.base }).stroke(Stroke::new(1.0, if on { color } else { p.surface1 }));
+            if ui.add(button).accessible_name(format!("It was {name}")).clicked() {
+                doc.name_parts(place, &[if on { String::new() } else { name.to_string() }]);
+            }
+        }
+        if ui.add(Button::new(RichText::new("Several, or another").font(theme::body(13.0)))).on_hover_text("Name this press and those after it as you wrote them down: 3 unlocks, 3 trunks, 1 lock").clicked() {
+            *go = Some(Go::Name(place));
+        }
+    });
 }
 
-/// The press in view, all presses, and the notes.
-fn side(ui: &mut Ui, doc: &mut Doc, library: &Library, p: &Palette, go: &mut Option<Go>) {
-    let press = doc.press();
-    match press.and_then(|i| doc.rec.press_frame(i).cloned()) {
-        Some(f) => {
-            ui.label(RichText::new(f.button_label()).font(bold(28.0)));
-            if let Some(name) = library.name_of(&f.protocol, f.remote().as_deref(), doc.id()) {
-                ui.add(egui::Label::new(RichText::new(name).font(bold(16.0))).truncate());
-            }
-            egui::Grid::new("press").num_columns(2).spacing([14.0, 9.0]).min_row_height(22.0).show(ui, |ui| {
-                let label = |ui: &mut Ui, text: &str| ui.label(RichText::new(text).color(p.subtext));
-                if let Some(remote) = f.remote() {
-                    label(ui, "Remote");
-                    tag(ui, p, &remote, p.blue);
-                    ui.end_row();
-                }
-                if let Some(counter) = f.counter() {
-                    label(ui, "Counter");
-                    tag(ui, p, &counter, p.green);
-                    ui.end_row();
-                }
-                label(ui, "Check");
-                ui.label(match f.check {
-                    Some(true) => "Holds",
-                    Some(false) => "Fails",
-                    None if kat_core::protocols::has_checksum(&f.protocol) => "Not in this frame",
-                    None => "This protocol has none",
-                });
-                ui.end_row();
-                label(ui, "Protocol");
-                if protocols::link(ui, p, &f.protocol) {
-                    *go = Some(Go::Protocol(f.protocol.clone()));
-                }
-                ui.end_row();
-                if let Some(car) = doc.rec.about.as_ref().map(car_of).filter(|c| !c.is_empty()) {
-                    label(ui, "Car");
-                    ui.add(egui::Label::new(car).wrap());
-                    ui.end_row();
-                }
-            });
+/// What a decoder reads in a press, a line each.
+fn press_facts(ui: &mut Ui, f: &kat_core::recording::Frame, car: Option<&str>, p: &Palette, go: &mut Option<Go>) {
+    egui::Grid::new("press").num_columns(2).spacing([14.0, 9.0]).min_row_height(22.0).show(ui, |ui| {
+        let label = |ui: &mut Ui, text: &str, about: &str| ui.label(RichText::new(text).color(p.subtext)).on_hover_text(about);
+        if let Some(remote) = f.remote() {
+            label(ui, "Remote", "The number this remote sends with every press. No other has the same");
+            tag(ui, p, &remote, p.blue);
+            ui.end_row();
         }
-        None => {
-            ui.label(RichText::new("No remote found").font(bold(22.0)));
-            ui.add(egui::Label::new("None of KAT's decoders reads this recording. The carrier is there to look at.").wrap());
+        if let Some(counter) = f.counter() {
+            label(ui, "Counter", "It goes on with every press, so that no code is sent twice");
+            tag(ui, p, &counter, p.green);
+            ui.end_row();
         }
-    }
-    if let Some(note) = doc.rec.note.clone() {
-        warning(ui, p, &note);
-    }
-    if matches!(&doc.rec.kind, Kind::Iq(i) if !(i.centre_stated && i.rate_stated)) {
-        session::settings(ui, doc, p);
-    }
-    if doc.rec.kind == Kind::Key {
-        ui.add_space(2.0);
-    } else if doc.rec.presses.is_empty() {
-        facts(ui, p, "file", &[("Frequency", format!("{:.3} MHz", f64::from(doc.rec.frequency) / 1e6)), ("Length", length(doc.total()))]);
-    } else {
-        ui.add_space(6.0);
-        ui.label(RichText::new("Presses").font(bold(14.0)));
-        let room = (ui.available_height() - 150.0).max(120.0);
-        let mut go = None;
-        ScrollArea::vertical().id_salt("presses").max_height(room).auto_shrink([false, true]).show(ui, |ui| {
-            ui.spacing_mut().item_spacing.y = 2.0;
-            for i in 0..doc.rec.presses.len() {
-                if row(ui, doc, p, i, Some(i) == press) {
-                    go = Some(i);
-                }
-            }
+        label(ui, "Check", "The checksum in the frame says whether every bit came in as it was sent");
+        ui.label(match f.check {
+            Some(true) => "Holds",
+            Some(false) => "Fails",
+            None if kat_core::protocols::has_checksum(&f.protocol) => "Not in this frame",
+            None => "This protocol has none",
         });
-        if let Some(i) = go {
-            doc.go_to(i);
+        ui.end_row();
+        label(ui, "Protocol", "How its bits are sent, and what they mean. Click its name to read about it");
+        if protocols::link(ui, p, &f.protocol) {
+            *go = Some(Go::Protocol(f.protocol.clone()));
         }
-    }
-    ui.add_space(6.0);
-    let title = ui.label(RichText::new("Notes").font(bold(14.0)));
-    let size = egui::vec2(ui.available_width(), ui.available_height().max(60.0));
-    let edit = egui::TextEdit::multiline(&mut doc.notes.text).hint_text(RichText::new("What did you press, and where was the key?").color(p.subtext)).margin(Margin::same(10));
-    if ui.add_sized(size, edit).labelled_by(title.id).changed() {
-        doc.touch();
-    }
+        ui.end_row();
+        if let Some(car) = car {
+            label(ui, "Car", "As you said on Remotes, or as the file says");
+            ui.add(egui::Label::new(car).wrap());
+            ui.end_row();
+        }
+    });
 }
 
 /// The car a `.fob` names.
@@ -590,8 +700,8 @@ fn car_of(about: &kat_core::save::About) -> String {
 pub fn row(ui: &mut Ui, doc: &Doc, p: &Palette, i: usize, on: bool) -> bool {
     let (Some(press), Some(f)) = (doc.rec.presses.get(i), doc.rec.press_frame(i)) else { return false };
     let (rect, response) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 32.0), Sense::click());
-    let name = f.button_label();
-    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, format!("Press {}: {name}", i + 1)));
+    let name = doc.name_of_press(i);
+    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Row, true, on, format!("{}, {name}, {}", i + 1, f.counter().unwrap_or_default())));
     let painter = ui.painter_at(rect);
     if on || response.hovered() {
         painter.rect_filled(rect, 8.0, if on { p.surface0 } else { p.base });

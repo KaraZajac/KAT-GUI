@@ -18,6 +18,11 @@ pub fn name(painter: &Painter, p: &Palette, rect: Rect, title: &str, under: &str
     }
 }
 
+/// Where a lane's name stands, to point at.
+pub fn name_at(rect: Rect) -> Rect {
+    Rect::from_min_size(rect.min, eframe::egui::vec2(NAMES, rect.height().min(44.0)))
+}
+
 /// The ground behind the names, the lines between the lanes, and the ruler's marks through them.
 pub fn frame(painter: &Painter, p: &Palette, view: &View, rect: Rect, lanes: &[Rect]) {
     let names = Rect::from_min_max(rect.min, Pos2::new(rect.left() + NAMES, rect.bottom()));
@@ -146,11 +151,12 @@ pub fn presses(ui: &Ui, draw: &Painter, p: &Palette, rec: &Recording, presses: &
     let mut out = None;
     for (i, chip, words) in chips {
         let click = ui.interact(chip.intersect(body), ui.scope_id().with(("press", i)), Sense::click());
-        let click = click.on_hover_text(format!("{}\nDouble-click to see it in Capture", words[0]));
+        let click = click.on_hover_text(format!("{}\nDouble-click to see its waveform", words[0]));
         click.widget_info(|| WidgetInfo::labeled(Role::Button, true, format!("Go to press {}: {}", i + 1, words[1])));
-        if fits(draw, &font, 8.0, chip, &words[wording]) {
+        // One that has no room for these words says less than the others, and not nothing.
+        if let Some(words) = words[wording..].iter().find(|w| fits(draw, &font, 8.0, chip, w)) {
             draw.rect_filled(chip, 6.0, p.base);
-            cell(draw, p, chip, if on == Some(i) || click.hovered() { p.mauve } else { p.surface2 }, &words[wording], font.clone());
+            cell(draw, p, chip, if on == Some(i) || click.hovered() { p.mauve } else { p.surface2 }, words, font.clone());
         } else {
             draw.rect_filled(chip, 2.0, if on == Some(i) { p.mauve } else { p.surface2 });
         }
