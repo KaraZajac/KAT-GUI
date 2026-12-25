@@ -197,7 +197,8 @@ fn steps(ui: &mut Ui, doc: &Doc, b: &mut Bench, p: &Palette, changed: &mut bool)
                 ui.spacing_mut().button_padding.y = 1.0;
                 for code in Code::ALL {
                     let on = b.rules.code == code;
-                    let button = Button::selectable(on, RichText::new(code_name(code)).font(theme::body(13.0))).fill(if on { p.surface0 } else { Color32::TRANSPARENT }).stroke(Stroke::NONE);
+                    // One line each, shortened where the card is narrow: its words are told when pointed at.
+                    let button = Button::selectable(on, RichText::new(code_name(code)).font(theme::body(13.0))).fill(if on { p.surface0 } else { Color32::TRANSPARENT }).stroke(Stroke::NONE).wrap_mode(egui::TextWrapMode::Truncate);
                     if ui.add(button.min_size(egui::vec2(ui.available_width(), 0.0))).on_hover_text(code_words(code)).clicked() && !on {
                         b.choose(code);
                         *changed = true;
@@ -278,6 +279,22 @@ fn steps(ui: &mut Ui, doc: &Doc, b: &mut Bench, p: &Palette, changed: &mut bool)
             });
         }),
     ];
+    // In a window that is not tall enough for two rows of them and the bits below, they stand in one row that is scrolled.
+    if cards.len() > columns && ui.available_height() < 2.0 * STEP_HIGH + 360.0 {
+        // So wide that a part of the next one shows at the right: there is more there. (Its bar shows that too.)
+        let wide = ((ui.available_width() - columns as f32 * gap) / (columns as f32 + 0.4)).clamp(170.0, STEP);
+        ScrollArea::horizontal().id_salt("steps").auto_shrink([false, true]).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible).show(ui, |ui| {
+            ui.horizontal_top(|ui| {
+                for card in cards {
+                    ui.allocate_ui(egui::vec2(wide, STEP_HIGH), |ui| {
+                        ui.set_width(wide);
+                        card(ui, b, changed);
+                    });
+                }
+            });
+        });
+        return;
+    }
     while !cards.is_empty() {
         let row: Vec<_> = cards.drain(..columns.min(cards.len())).collect();
         ui.columns(row.len(), |c| {

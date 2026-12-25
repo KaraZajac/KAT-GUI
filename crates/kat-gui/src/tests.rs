@@ -3640,9 +3640,14 @@ fn a_key_is_recorded_button_by_button() {
     let into = dir.join("recordings");
     let mut h = start_with(Start { recordings: Some(into.clone()), radio: How { discover: pretended, ..How::default() }, ..Start::default() });
     until(&mut h, "no radio found", &|a| a.radio().choice().is_some());
+    if std::env::var_os("KAT_SMALL").is_some() {
+        h.set_size(egui::vec2(960.0, 620.0));
+        h.run_steps(3);
+    }
     click(&mut h, "Live");
     let ctx = h.ctx.clone();
     let _tap = h.state().radio().pretend_to_hear(&ctx, false);
+    shot(&mut h, "guide-live");
     click(&mut h, "Record a key, button by button");
     h.get_by_label("Car").focus();
     h.run_steps(2);
@@ -3686,6 +3691,7 @@ fn a_key_is_recorded_button_by_button() {
     assert!(h.query_by_label("Saved").is_some() && h.query_by_label("Next key").is_some());
     shot(&mut h, "guide-saved");
     click(&mut h, "Close");
+    shot(&mut h, "guide-closed");
     assert!(h.query_by_label("Record a key, button by button").is_some() && !h.get_by_label("Record IQ").accesskit_node().is_disabled());
     drop(h);
     std::fs::remove_dir_all(&dir).unwrap();

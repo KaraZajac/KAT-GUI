@@ -447,6 +447,19 @@ fn on_the_bench(ui: &Ui, draw: &egui::Painter, doc: &mut Doc, p: &Palette, view:
     more
 }
 
+/// How large the digits of bit cells are, by the narrowest of them on screen: one size for a whole row, so that no cell has a
+/// digit where its neighbour has none (a 0 of pulse width code is half as wide as a 1). None: too narrow for any, and a filled
+/// cell is a 1.
+fn digits(narrowest: f32) -> Option<f32> {
+    if narrowest >= 9.0 {
+        Some(13.0)
+    } else if narrowest >= 6.5 {
+        Some(10.0)
+    } else {
+        None
+    }
+}
+
 /// Bits that are not the decoder's: `places` is when each begins and ends (µs).
 fn beside(draw: &egui::Painter, p: &Palette, places: &[(f64, f64)], bits: &[Bit], view: &View, body: Rect, lane: Rect) {
     let (Some(first), Some(last)) = (places.first(), places.last()) else { return };
@@ -457,17 +470,19 @@ fn beside(draw: &egui::Painter, p: &Palette, places: &[(f64, f64)], bits: &[Bit]
         cell(draw, p, all.shrink2(egui::vec2(0.75, 0.0)), p.surface2, &format!("{} bit{}", places.len(), if places.len() == 1 { "" } else { "s" }), mono(13.0));
         return;
     }
+    let shown = |r: &Rect| r.right() >= body.left() && r.left() <= body.right();
+    let size = digits(places.iter().map(|p| at(p.0, p.1)).filter(shown).map(|r| r.width()).fold(f32::INFINITY, f32::min));
     for (place, bit) in places.iter().zip(bits) {
         let r = at(place.0, place.1);
-        if r.right() < body.left() || r.left() > body.right() {
+        if !shown(&r) {
             continue;
         }
         if *bit == Some(true) {
             draw.rect_filled(r, 0.0, p.tint(p.surface2, 0.4));
         }
         draw.vline(r.left(), r.y_range(), Stroke::new(1.0, p.surface2));
-        if r.width() >= 9.0 {
-            draw.text(r.center(), Align2::CENTER_CENTER, match bit { Some(true) => "1", Some(false) => "0", None => "?" }, mono(13.0), p.subtext);
+        if let Some(size) = size {
+            draw.text(r.center(), Align2::CENTER_CENTER, match bit { Some(true) => "1", Some(false) => "0", None => "?" }, mono(size), p.subtext);
         }
     }
     draw.vline(all.right(), y, Stroke::new(1.0, p.surface2));
@@ -485,18 +500,21 @@ fn bits(draw: &egui::Painter, p: &Palette, line: &Line, view: &View, body: Rect,
         cell(draw, p, r, p.blue, all_of_them, mono(13.0));
         return;
     }
+    let at = |s: &kat_core::lines::Symbol| Rect::from_x_y_ranges(view.x(s.start_us as f64, body)..=view.x(s.end_us as f64, body), y.clone());
+    let shown = |r: &Rect| r.right() >= body.left() && r.left() <= body.right();
+    let size = digits(all.iter().map(at).filter(shown).map(|r| r.width()).fold(f32::INFINITY, f32::min));
     for (i, s) in all.iter().enumerate() {
         let color = color(i);
-        let r = Rect::from_x_y_ranges(view.x(s.start_us as f64, body)..=view.x(s.end_us as f64, body), y.clone());
-        if r.right() < body.left() || r.left() > body.right() {
+        let r = at(s);
+        if !shown(&r) {
             continue;
         }
         if s.bit || color == p.peach {
             draw.rect_filled(r, 0.0, p.tint(color, if s.bit { 0.32 } else { 0.16 }));
         }
         draw.vline(r.left(), r.y_range(), Stroke::new(1.0, color));
-        if r.width() >= 9.0 {
-            draw.text(r.center(), Align2::CENTER_CENTER, if s.bit { "1" } else { "0" }, mono(13.0), p.text);
+        if let Some(size) = size {
+            draw.text(r.center(), Align2::CENTER_CENTER, if s.bit { "1" } else { "0" }, mono(size), p.text);
         }
     }
     draw.vline(view.x(last.end_us as f64, body), y, Stroke::new(1.0, color(all.len() - 1)));

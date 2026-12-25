@@ -27,6 +27,11 @@ All notable changes to KAT-GUI are documented here.
 - Values of 9 to 16 bits are written as numbers: a counter of 11 bits reads 3FA, not 01111111010. A counter that is sent with
   its low bit first says so.
 - Waveform's Frame lane shows a signal that no decoder reads too: "Not read, 49 bits".
+- In a small window, Bits keeps its five setting boxes in one row that is scrolled sideways, so that the bits below get the
+  room; before, they took two rows and left the bits about one. The line codes stay on one line each.
+- What a key recorded button by button is to be, is said in a window of its own, which fits a small window too; while it
+  asks for presses, and once it is saved, what can be done stands right under what it says.
+- A row of bits on Waveform has digits in every cell or in none: where a 0 is too narrow for one, they are smaller for all.
 
 ## [2.2.0] - 2026-12-24
 

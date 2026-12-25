@@ -389,15 +389,35 @@ impl Guide {
         }
     }
 
+    /// What is to be recorded: in a window of its own, which has room in a small one too. The panel says where it is.
     fn plan_it(&mut self, ui: &mut Ui, radio: &mut Radio, p: &Palette, into: Option<&PathBuf>) -> Option<Go> {
+        ui.add(egui::Label::new(RichText::new("Say what is to be recorded, in the window.").color(p.subtext)).wrap());
+        let frame = egui::Frame::new().fill(p.mantle).corner_radius(14.0).inner_margin(egui::Margin::same(22)).stroke(Stroke::new(1.0, p.surface1));
+        let mut go = None;
+        let window = egui::Modal::new(egui::Id::unique("record-a-key")).frame(frame).show(ui.ctx(), |ui| {
+            ui.set_width(460.0);
+            ui.spacing_mut().item_spacing.y = 10.0;
+            ui.label(RichText::new("Record a key, button by button").font(bold(22.0)));
+            go = self.form(ui, radio, p, into);
+        });
+        if window.should_close() && go.is_none() && self.stage == Stage::Plan {
+            go = Some(Go::Close);
+        }
+        go
+    }
+
+    fn form(&mut self, ui: &mut Ui, radio: &mut Radio, p: &Palette, into: Option<&PathBuf>) -> Option<Go> {
         let quiet = |ui: &mut Ui, text: &str| ui.add(egui::Label::new(RichText::new(text).color(p.subtext)).wrap());
-        quiet(ui, "KAT-GUI asks for one button at a time, and names each press after it. A press that came in damaged is asked for again. At the end it saves one recording, named after the car and the buttons.");
+        quiet(ui, "KAT-GUI asks for one button at a time and names each press after it. A press that came in damaged is asked for again. At the end it saves one recording, named after the car and the buttons.");
         let plan = &mut self.plan;
         let label = ui.label("Car");
         ui.add(TextEdit::singleline(&mut plan.car).hint_text("For example: 2016 Subaru BRZ").desired_width(f32::INFINITY)).labelled_by(label.id);
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             let label = ui.label("Which of its keys");
             ui.add(DragValue::new(&mut plan.key).range(1..=9).prefix("Key ")).labelled_by(label.id).on_hover_text("Its keys have numbers of their own. Each is recorded by itself");
+            ui.add_space(10.0);
+            let label = ui.label("Presses of each");
+            ui.add(DragValue::new(&mut plan.presses).range(1..=20)).labelled_by(label.id);
         });
         ui.label("Buttons, in this order");
         ui.horizontal_wrapped(|ui| {
@@ -416,10 +436,6 @@ impl Guide {
                     }
                 }
             }
-        });
-        ui.horizontal(|ui| {
-            let label = ui.label("Presses of each");
-            ui.add(DragValue::new(&mut plan.presses).range(1..=20)).labelled_by(label.id);
         });
         // (One at a time: the choice takes the same lock.)
         let gives = radio.shared().samples;
@@ -443,13 +459,15 @@ impl Guide {
         };
         let mut go = None;
         ui.horizontal(|ui| {
-            let start = ui.add_enabled_ui(why_not.is_none(), |ui| primary(ui, p, "Start")).inner.on_disabled_hover_text(why_not.unwrap_or_default());
-            if start.clicked() {
-                self.begin(radio);
-            }
-            if ui.button("Cancel").clicked() {
-                go = Some(Go::Close);
-            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let start = ui.add_enabled_ui(why_not.is_none(), |ui| primary(ui, p, "Start")).inner.on_disabled_hover_text(why_not.unwrap_or_default());
+                if start.clicked() {
+                    self.begin(radio);
+                }
+                if ui.button("Cancel").clicked() {
+                    go = Some(Go::Close);
+                }
+            });
         });
         go
     }
@@ -515,9 +533,9 @@ impl Guide {
             ui.label(RichText::new("Saving it in a moment.").color(p.subtext));
         } else {
             self.done_at = None;
-            self.prompt(ui, p, &t, &heard, now);
+            self.prompt(ui, p, &t);
         }
-        self.so_far(ui, p, &t);
+        // What can be done comes right under what is asked for: a small window has room for little more.
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
             let last = t.last().map(|h| h.start_us);
@@ -533,10 +551,12 @@ impl Guide {
                 self.finish(radio, into);
             }
         });
+        self.about_the_key(ui, p, &t, &heard, now);
+        self.so_far(ui, p, &t);
     }
 
     /// What to press now, and how it went with the last press.
-    fn prompt(&self, ui: &mut Ui, p: &Palette, t: &Tally, heard: &[Heard], now: u64) {
+    fn prompt(&self, ui: &mut Ui, p: &Palette, t: &Tally) {
         let step = &t.steps[t.at];
         let color = of_button(p, &step.button, t.at);
         ui.label(RichText::new(format!("Press {}", step.button)).font(bold(24.0)).color(color));
@@ -554,6 +574,10 @@ impl Guide {
         if step.damaged.last().is_some_and(|d| last_whole.is_none_or(|w| d.start_us > w)) {
             warning(ui, p, &format!("That one came in damaged: its check fails, or its copies differ. Press {} once more.", step.button));
         }
+    }
+
+    /// Which key it is, another remote that was heard, and a while without a sound.
+    fn about_the_key(&self, ui: &mut Ui, p: &Palette, t: &Tally, heard: &[Heard], now: u64) {
         match &t.key {
             Some(Some(r)) => {
                 let number = r.number.map_or(String::new(), |n| format!(", remote {n:X}"));
@@ -625,18 +649,13 @@ impl Guide {
                 let name = saved.path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
                 ui.label(RichText::new("Saved").font(bold(20.0)));
                 ui.add(egui::Label::new(RichText::new(&name).font(crate::theme::mono(12.0))).wrap());
-                ui.add(egui::Label::new(saved.note.as_str()).wrap());
-                if let Some(samples) = &self.samples_at {
-                    let name = samples.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
-                    ui.add(egui::Label::new(RichText::new(format!("The raw samples: {name}")).color(p.subtext)).wrap());
-                }
-                ui.add(egui::Label::new(RichText::new("It is open beside the radio, with each press named.").color(p.subtext)).wrap());
             }
             (None, Some(trouble)) => {
                 ui.add(egui::Label::new(trouble.as_str()).wrap());
             }
             (None, None) => {}
         }
+        // What can be done comes right after what happened: a small window has room for little more.
         ui.horizontal(|ui| {
             if self.saved.is_some() && ui.button("Next key").on_hover_text("Record another key of the same car").clicked() {
                 let mut plan = self.plan.clone();
@@ -647,6 +666,14 @@ impl Guide {
                 go = Some(Go::Close);
             }
         });
+        if let Some(saved) = &self.saved {
+            ui.add(egui::Label::new(saved.note.as_str()).wrap());
+            if let Some(samples) = &self.samples_at {
+                let name = samples.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+                ui.add(egui::Label::new(RichText::new(format!("The raw samples: {name}")).color(p.subtext)).wrap());
+            }
+            ui.add(egui::Label::new(RichText::new("It is open beside the radio, with each press named.").color(p.subtext)).wrap());
+        }
         go
     }
 }
