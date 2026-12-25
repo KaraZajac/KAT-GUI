@@ -1,6 +1,6 @@
 [package]
 name = "kat-gui"
-version = "2.1.0"
+version = "2.2.0"
 edition = "2021"
 rust-version = "1.95"
 description = "Desktop interface for KAT, the Keyfob Analysis Toolkit"

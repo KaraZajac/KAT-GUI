@@ -2,7 +2,10 @@
 
 All notable changes to KAT-GUI are documented here.
 
-## [Unreleased]
+## [2.2.0] - 2026-12-24
+
+Where a protocol has no checksum, the copies of a press say whether it came in whole; *Stay on … MHz* stops hopping where a
+remote was heard; and Honda V6's frames have their bits.
 
 ### Added
 
