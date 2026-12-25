@@ -1204,7 +1204,14 @@ impl App {
     fn name_presses(&mut self, from: usize, ctx: &Context) {
         let Some(doc) = self.docs.get_mut(self.active) else { return };
         if let Some(parts) = doc.parts(ctx) {
-            self.naming = Some((doc.order, Naming::new(from, parts.len())));
+            let naming = Naming::new(from, parts.len());
+            // From the first press on, what the file's name says.
+            let file = doc.rec.path.file_name().and_then(|n| n.to_str()).unwrap_or_default();
+            let naming = match naming::of_file(file).filter(|_| from == 0) {
+                Some(text) => naming.written_in(text),
+                None => naming,
+            };
+            self.naming = Some((doc.order, naming));
         }
     }
 

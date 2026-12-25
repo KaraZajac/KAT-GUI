@@ -2469,16 +2469,71 @@ fn a_press_and_an_unread_signal_are_analysed() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// `KAT_GUI_SHOTS=<folder>`: a signal no decoder reads taken apart, its presses named: every screen, and Bits with each field.
+#[test]
+#[ignore = "writes pictures into KAT_GUI_SHOTS"]
+fn shots_of_reversing() {
+    let dir = temp("reversing");
+    let _ = std::fs::remove_dir_all(&dir);
+    for file in [checked(&dir), rolling(&dir), encrypted(&dir)] {
+        let stem = file.file_stem().unwrap().to_string_lossy().into_owned();
+        let mut h = start(vec![file], Some(dir.join("data")));
+        // (The theme is kept: from the second recording on it is set already.)
+        if std::env::var_os("KAT_LATTE").is_some() && h.query_by_label("Latte").is_some() {
+            click(&mut h, "Latte");
+        }
+        if std::env::var_os("KAT_SMALL").is_some() {
+            h.set_size(egui::vec2(960.0, 620.0));
+        }
+        click(&mut h, "Waveform");
+        click(&mut h, "Several, or another");
+        h.get_by_label("Which buttons were pressed").focus();
+        h.run_steps(2);
+        h.get_by_label("Which buttons were pressed").type_text(&["lock, unlock, trunk"; 4].join(", "));
+        h.run_steps(3);
+        click(&mut h, "Name them");
+        for tab in ["Overview", "Waveform", "Timing", "Bits", "Edit and send"] {
+            click(&mut h, tab);
+            h.run_steps(20);
+            std::thread::sleep(Duration::from_millis(500));
+            h.run_steps(10);
+            shot(&mut h, &format!("{stem}-{}", tab.to_lowercase().replace(' ', "-")));
+        }
+        click(&mut h, "Bits");
+        let fields: Vec<String> = h.query_all_by_label_contains("Field ").filter_map(|n| n.accesskit_node().label()).collect();
+        eprintln!("{stem} fields: {fields:?}");
+        for (k, field) in fields.iter().enumerate() {
+            // Fields of one name, one after the other.
+            let nth = fields[..k].iter().filter(|f| *f == field).count();
+            h.query_all_by_label(field).nth(nth).unwrap().click();
+            h.run_steps(10);
+            shot(&mut h, &format!("{stem}-bits-{k}-{}", field.trim_start_matches("Field ").to_lowercase().replace(['/', ' '], "-")));
+        }
+        drop(h);
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// Presses of a remote made up here that no decoder reads: a number of 16 bits, the button in 4, a count in 12 and
 /// 16 bits that depend on it all, in Manchester behind a wake-up and a pause, three times a press.
 fn rolling(dir: &Path) -> PathBuf {
     // As good as random, as an encrypted part is.
-    remote(dir, "rolling", |front| [(30, 0xBF58_476D_1CE4_E5B9u64), (27, 0x94D0_49BB_1331_11EB)].iter().fold(front, |x, (n, k)| (x ^ x >> n).wrapping_mul(*k)) >> 48)
+    remote(dir, "rolling", 16, |front| [(30, 0xBF58_476D_1CE4_E5B9u64), (27, 0x94D0_49BB_1331_11EB)].iter().fold(front, |x, (n, k)| (x ^ x >> n).wrapping_mul(*k)) >> 48)
+}
+
+/// The same remote with 32 bits behind its counter that are as random as an encrypted part (SplitMix64).
+fn encrypted(dir: &Path) -> PathBuf {
+    remote(dir, "encrypted", 32, |front| {
+        let x = (front ^ 0x2545_F491_4F6C_DD1D).wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let x = (x ^ x >> 30).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        let x = (x ^ x >> 27).wrapping_mul(0x94D0_49BB_1331_11EB);
+        (x ^ x >> 31) >> 32
+    })
 }
 
 /// The same remote with 8 bits that say how strong its battery is, and a CRC-8/NRSC-5 over everything.
 fn checked(dir: &Path) -> PathBuf {
-    remote(dir, "checked", |front| {
+    remote(dir, "checked", 16, |front| {
         let battery = 0x70 | front.count_ones() as u64 & 0x7;
         battery << 8 | u64::from(crc(front << 8 | battery, 40))
     })
@@ -2489,7 +2544,8 @@ fn crc(data: u64, bits: u32) -> u8 {
     (0..bits).rev().fold(0xFF, |c: u8, i| c << 1 ^ if (c >> 7 == 1) != (data >> i & 1 == 1) { 0x31 } else { 0 })
 }
 
-fn remote(dir: &Path, name: &str, last: impl Fn(u64) -> u64) -> PathBuf {
+/// `tail`: how many bits `last` gives.
+fn remote(dir: &Path, name: &str, tail: u32, last: impl Fn(u64) -> u64) -> PathBuf {
     let mut raw: Vec<i64> = Vec::new();
     let mut put = |level: bool, us: i64| match raw.last_mut() {
         Some(last) if (*last > 0) == level => *last += if level { us } else { -us },
@@ -2500,7 +2556,7 @@ fn remote(dir: &Path, name: &str, last: impl Fn(u64) -> u64) -> PathBuf {
         let front = 0x9C5E << 16 | button << 12 | (0x3FA + press as u64);
         let mix = last(front);
         for _ in 0..3 {
-            for (bits, count) in [(0xAAA, 12), (1 << 48 | front << 16 | mix, 49)] {
+            for (bits, count) in [(0xAAA, 12), (1u128 << (32 + tail) | u128::from(front) << tail | u128::from(mix), 33 + tail)] {
                 for i in (0..count).rev() {
                     let one = bits >> i & 1 == 1;
                     put(one, 410);
@@ -3468,6 +3524,95 @@ fn a_hopping_radio_stays_where_a_remote_was_heard() {
     let t = &h.state().radio().tuning;
     assert_eq!((t.hop, t.frequency), (false, 433_920_000));
     assert!(!h.get_by_label("Record IQ").accesskit_node().is_disabled() && h.query_by_label_contains("Stay on").is_none());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A remote's car is offered from the name of its recording, as the library names its files, and once taken it is its car;
+/// a press saved as a file of its own has it too.
+#[test]
+fn the_car_is_offered_from_the_recordings_name() {
+    let dir = temp("car-from-name");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("2016_ford_escape_l2_u1.sub");
+    std::fs::rename(made(&dir, 3), &file).unwrap();
+    let mut h = start(vec![file], Some(dir.join("data")));
+    click(&mut h, "Save press");
+    assert_eq!(h.state().keeping.as_ref().map(|k| k.car_title()), Some("2016 Ford Escape".to_string()));
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    click(&mut h, "Remotes");
+    assert!(says(&h, "Its recording's name says: 2016 Ford Escape.").is_some());
+    click(&mut h, "Take it");
+    assert_eq!(h.state().library.remotes[0].car.title(), "2016 Ford Escape");
+    assert!(h.query_by_label("Take it").is_none() && h.state().library.is_kept(&h.state().library.remotes[0].key()));
+    drop(h);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// The buttons a file's name says were pressed name its presses in one go, as the library names its recordings; where the
+/// name says more or fewer, that is told.
+#[test]
+fn the_files_name_names_the_presses() {
+    let dir = temp("named-by-file");
+    let _ = std::fs::remove_dir_all(&dir);
+    for (presses, name, offered) in [(3, "2020_made_up_gate_l2_u1.sub", true), (2, "2020_made_up_gate_l2_u1.sub", false)] {
+        let file = dir.join(format!("{presses}")).join(name);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::rename(made(file.parent().unwrap(), presses), &file).unwrap();
+        let mut h = start(vec![file], Some(dir.join(format!("data-{presses}"))));
+        click(&mut h, "Waveform");
+        assert!(says(&h, "Its name says: Lock twice, Unlock.").is_some(), "{presses}");
+        assert_eq!(h.query_by_label("Name them so").is_some(), offered, "{presses}");
+        if offered {
+            click(&mut h, "Name them so");
+            let names: Vec<&str> = h.state().docs[0].notes.buttons.iter().map(|b| b.1.as_str()).collect();
+            assert_eq!(names, ["Lock", "Lock", "Unlock"]);
+            assert!(h.query_by_label("Its name says: Lock twice, Unlock.").is_none(), "once named, it is not offered again");
+        } else {
+            assert!(says(&h, "Those are 3 presses, and it has 2 presses: name them one by one.").is_some());
+            click(&mut h, "Several, or another");
+            assert!(says(&h, "Lock twice, Unlock").is_some(), "the window has the name's buttons");
+        }
+        drop(h);
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A long part that changes as random bits do is told to be most likely encrypted; a short one, or one that counts, is not.
+/// Beside the waveform what Bits found is told, and that it says the signal is a remote.
+#[test]
+fn an_encrypted_part_is_told() {
+    let dir = temp("encrypted");
+    let _ = std::fs::remove_dir_all(&dir);
+    for (file, last, encrypted) in [(encrypted(&dir), "Field Changes", true), (checked(&dir), "Field Changes", false)] {
+        let mut h = start(vec![file], Some(dir.join("data")));
+        click(&mut h, "Waveform");
+        click(&mut h, "Several, or another");
+        h.get_by_label("Which buttons were pressed").focus();
+        h.run_steps(2);
+        h.get_by_label("Which buttons were pressed").type_text(&["lock, unlock, trunk"; 4].join(", "));
+        h.run_steps(3);
+        click(&mut h, "Name them");
+        click(&mut h, "Bits");
+        h.run_steps(8);
+        h.query_all_by_label(last).last().unwrap().click();
+        h.run_steps(5);
+        assert_eq!(says(&h, "Most likely it is encrypted, a rolling code.").is_some(), encrypted);
+        if encrypted {
+            assert!(says(&h, "of its 32 bits change, as many as when they are random").is_some());
+        }
+        // What Bits found is told beside the waveform too, and it says that this is a remote.
+        click(&mut h, "Waveform");
+        h.run_steps(5);
+        let (found, why) = if encrypted {
+            ("What seems to be the button in bits 19 to 21, a counter in bits 23 to 33 and bits 34 to 65 that change as random ones do, most likely encrypted.", "but it counts from press to press: it is a remote KAT does not know yet.")
+        } else {
+            ("a CRC-8/NRSC-5 in bits 42 to 49 that holds in all 12 presses.", "but a checksum holds in every press of it: it is a remote KAT does not know yet.")
+        };
+        assert!(says(&h, found).is_some() && says(&h, why).is_some(), "{found}");
+        drop(h);
+    }
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

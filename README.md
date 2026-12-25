@@ -102,7 +102,8 @@ and what was pressed. *Also keep the raw samples* records the IQ beside it, unde
   every screen that tells of the press.
 - **Which button was it?** Where KAT does not read the button, say it: one press at a time, or all of them as you wrote them down,
   "3 unlocks, 3 trunks, 1 lock". The names are on every screen and in the reports, and with them Bits finds which bits belong to the
-  button. A click with the right button on a press names it as well, and copies its frame.
+  button. A click with the right button on a press names it as well, and copies its frame. A recording named as the library names
+  its files (`2016_ford_escape_rs2_l2_u2_t2_p2.sub`) is named from its name in one click, and Remotes takes its car from it.
 - **Compare** lines another press up below, the bits that are different marked, and says what those are: "Counter, 1 later". It is
   the next press, or any other you choose, of this recording or of another that is open. A click with the right button on a press
   compares it too.
@@ -125,7 +126,10 @@ and what was pressed. *Also keep the raw samples* records the IQ beside it, unde
   are lined up by it.
 - KAT-GUI tells which bits stay the same, which count, which belong to the button, and which change without a
   pattern. Of a signal no decoder reads, say first which buttons were pressed. Drag across bits to read their value in every
-  press, and give them a name.
+  press, and give them a name. A long part that changes as random bits do is most likely encrypted, and it says so.
+- What it found is told beside the waveform and in the report: "The button in bits 19 to 21, a counter in bits 23 to 33 and a
+  CRC-8 in bits 42 to 49 that holds in all 12 presses". A checksum that holds, or a counter, says that a signal nothing reads is a
+  remote KAT does not know yet, and not noise.
 - It looks for the checksum by itself: CRCs of any polynomial, sums, and XORed bytes, wherever in the frame they
   stand. It takes four different presses or more.
 - *Export bits* writes them to a CSV file.

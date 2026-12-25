@@ -216,9 +216,14 @@ pub fn of_press(rec: &Recording, press: usize, car: Option<&str>, can: Option<&A
     out
 }
 
-/// What there is to say of a signal that no decoder reads; `alike`: how many there are of its kind.
-pub fn of_unread(study: Option<&Study>, alike: usize) -> Vec<Part> {
-    let mut out = vec![("What it is", "None of KAT's decoders reads this signal. It can be a remote KAT does not know yet, one that came in too weak, or noise.".to_string())];
+/// What there is to say of a signal that no decoder reads; `alike`: how many there are of its kind; `found`: what Bits found in
+/// them, once it has looked, and what says that it is a remote.
+pub fn of_unread(study: Option<&Study>, alike: usize, found: Option<&(Vec<String>, Option<&str>)>) -> Vec<Part> {
+    let what = match found.and_then(|f| f.1) {
+        Some(why) => format!("None of KAT's decoders reads this signal, but {why}: it is a remote KAT does not know yet."),
+        None => "None of KAT's decoders reads this signal. It can be a remote KAT does not know yet, one that came in too weak, or noise.".to_string(),
+    };
+    let mut out = vec![("What it is", what)];
     if let Some(s) = study {
         let m = &s.measured;
         let mut words = vec![crate::analysis::keying(&m.report.keying)];
@@ -238,7 +243,18 @@ pub fn of_unread(study: Option<&Study>, alike: usize) -> Vec<Part> {
         out.push(("What it looks like", told));
     }
     let more = if alike > 1 { format!("There are {alike} of its kind here. ") } else { String::new() };
-    out.push(("What you can do with it", format!("{more}Bits takes it apart: which bits stay, which count, and which belong to the button. Several presses of different buttons help it most. It can also be sent again as it was recorded.")));
+    match found.filter(|f| !f.0.is_empty()) {
+        Some((found, why)) => {
+            let mut said = list(&found.iter().map(String::as_str).collect::<Vec<_>>());
+            if let Some(first) = said.get_mut(..1) {
+                first.make_ascii_uppercase();
+            }
+            out.push(("What Bits found", format!("{said}.")));
+            let check = if *why == Some("a checksum holds in every press of it") { " Edit and send changes its fields, and keeps the checksum right." } else { " Edit and send changes its bits." };
+            out.push(("What you can do with it", format!("{more}Bits shows each field from press to press, and gives it a name.{check} It can also be sent again as it was recorded.")));
+        }
+        None => out.push(("What you can do with it", format!("{more}Bits takes it apart: which bits stay, which count, and which belong to the button. Several presses of different buttons help it most. It can also be sent again as it was recorded."))),
+    }
     out
 }
 
@@ -250,8 +266,9 @@ pub fn show(ui: &mut Ui, p: &Palette, parts: &[Part]) {
     }
 }
 
-/// What a story depends on: the part it is of, by when that begins (µs), the car, and whether what takes a while is known.
-pub type About = (u64, Option<String>, bool, usize);
+/// What a story depends on: the part it is of, by when that begins (µs), the car, whether what takes a while is known, how many
+/// there are of its kind, and what Bits found.
+pub type About = (u64, Option<String>, bool, usize, usize);
 
 /// The story of what the screens are about now. It is written once, and not with every drawing: a remote can have thousands
 /// of presses.
@@ -262,7 +279,7 @@ pub fn now(ui: &Ui, doc: &mut Doc, car: Option<&str>) -> Rc<Vec<Part>> {
     let (about, told) = match part.press {
         Some(press) => {
             let can = doc.can(ctx, press);
-            let about = (part.start_us, car.map(str::to_string), can.is_some(), 0);
+            let about = (part.start_us, car.map(str::to_string), can.is_some(), 0, 0);
             if let Some(told) = kept(doc, &about) {
                 return told;
             }
@@ -274,12 +291,21 @@ pub fn now(ui: &Ui, doc: &mut Doc, car: Option<&str>) -> Rc<Vec<Part>> {
         }
         None => {
             let study = doc.subject(ctx).and_then(|s| doc.study(ctx, s)).flatten();
-            let alike = doc.kinds(ctx).and_then(|k| k.iter().find(|of| doc.parts(ctx).is_some_and(|all| of.iter().any(|&i| all[i] == part))).map(Vec::len)).unwrap_or(1);
-            let about = (part.start_us, None, study.is_some(), alike);
+            let kind = doc.kinds(ctx).and_then(|k| k.iter().position(|of| doc.parts(ctx).is_some_and(|all| of.iter().any(|&i| all[i] == part))).map(|n| (n, k[n].len())));
+            let alike = kind.map_or(1, |k| k.1);
+            // What Bits found in its kind, once it has looked.
+            let found = kind.and_then(|(n, _)| doc.bench_of(crate::bench::Topic::Kind(n))).map(crate::bench::Bench::found);
+            let found_now = found.as_ref().map_or(0, |f| {
+                use std::hash::{Hash, Hasher};
+                let mut h = std::collections::hash_map::DefaultHasher::new();
+                f.hash(&mut h);
+                h.finish() as usize | 1
+            });
+            let about = (part.start_us, None, study.is_some(), alike, found_now);
             if let Some(told) = kept(doc, &about) {
                 return told;
             }
-            (about, of_unread(study.as_deref(), alike))
+            (about, of_unread(study.as_deref(), alike, found.as_ref()))
         }
     };
     let told = Rc::new(told);

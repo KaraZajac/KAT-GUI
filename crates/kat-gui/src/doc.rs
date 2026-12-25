@@ -783,6 +783,14 @@ impl Doc {
     }
 
     /// Put a bench back; what was `changed` on it by hand is kept in the notes.
+    /// The bench of `topic`, once it is made and not on screen; it is not made here.
+    pub fn bench_of(&self, topic: Topic) -> Option<&Bench> {
+        match self.benches.get(&topic) {
+            Some(Work::Done(Some(b))) => Some(b),
+            _ => None,
+        }
+    }
+
     pub fn put_back(&mut self, topic: Topic, bench: Box<Bench>, changed: bool) {
         if changed {
             self.notes.readings.retain(|r| r.signal != bench.key());

@@ -12,6 +12,21 @@ All notable changes to KAT-GUI are documented here.
   named as the library names its files (`2016_subaru_brz_key1_l3_u3_t3.sub`), which opens with each press named after its
   button and a note of the car and what was pressed. Its raw samples can be kept too, under the same name. The car is the one
   the radio was last set for on Cars.
+- **What Bits found is told**, beside the waveform and in reports: "The button in bits 19 to 21, a counter in bits 23 to 33 and
+  a CRC-8/NRSC-5 in bits 42 to 49 that holds in all 12 presses". A checksum that holds in every press, or a counter, says that a
+  signal no decoder reads is a remote KAT does not know yet, and not noise.
+- **An encrypted part is told**: in a signal no decoder reads, a part of 16 bits or more that changes as random bits do is most
+  likely encrypted, and Bits says how many of its bits change from press to press.
+- **The names of recordings are read**, as the library names its files. The buttons at the end (`l3_u3_t3`, `lock_x3_unlock_x2`)
+  name its presses in one click on Waveform, and the window that names several starts with them. The year, make and model at
+  the start are offered as the remote's car on Remotes, which lists the weaknesses published of it, and *Save press* fills
+  them in.
+
+### Changed
+
+- Values of 9 to 16 bits are written as numbers: a counter of 11 bits reads 3FA, not 01111111010. A counter that is sent with
+  its low bit first says so.
+- Waveform's Frame lane shows a signal that no decoder reads too: "Not read, 49 bits".
 
 ## [2.2.0] - 2026-12-24
 

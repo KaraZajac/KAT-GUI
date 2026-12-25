@@ -491,13 +491,62 @@ impl Bench {
                 let c = self.columns.counters.get(n)?;
                 let way = if c.down { "down" } else { "up" };
                 let step = if c.steps.0 == c.steps.1 { c.steps.0.to_string() } else { format!("{} to {}", c.steps.0, c.steps.1) };
-                format!("Bits {} to {} {} {way} by {step} from press to press.", c.start + 1, c.start + c.len, if c.sure { "count" } else { "seem to count" })
+                let order = if c.low_first { ", the low bit sent first" } else { "" };
+                format!("Bits {} to {} {} {way} by {step} from press to press{order}.", c.start + 1, c.start + c.len, if c.sure { "count" } else { "seem to count" })
             }
             Class::Group { sure } => format!("{} the button that is pressed.", if sure { "Follows" } else { "Seems to follow" }),
             Class::Rare => "Changes now and then.".into(),
             Class::EveryTime => "Changes with every press.".into(),
-            Class::Varies => "Changes without a pattern.".into(),
+            Class::Varies => self.random(first, last).map_or_else(|| "Changes without a pattern.".into(), |changed| {
+                let many = last - first + 1;
+                // A decoder that reads the frame knows what is in there: it can be scrambled, and not encrypted.
+                let what = if self.protocol.is_some() { "" } else { " Most likely it is encrypted, a rolling code." };
+                format!("Changes without a pattern: from one press to the next {changed:.0} of its {many} bits change, as many as when they are random.{what}")
+            }),
         })
+    }
+
+    /// How many bits of `first..=last` change from one press to the next, on average, when that is about half of them, as with
+    /// random bits; None for fewer than 16 bits or four presses, or when it is not so.
+    fn random(&self, first: usize, last: usize) -> Option<f64> {
+        let many = last - first + 1;
+        let bits = |row: usize| -> Option<Vec<bool>> { (first..=last).map(|c| self.table.rows.get(row)?.bit(c)).collect() };
+        let rows: Vec<Vec<bool>> = self.columns.presses.iter().filter_map(|&(_, row)| bits(row)).collect();
+        if many < 16 || rows.len() < 4 {
+            return None;
+        }
+        let changed = rows.windows(2).map(|w| w[0].iter().zip(&w[1]).filter(|(a, b)| a != b).count()).sum::<usize>() as f64 / (rows.len() - 1) as f64;
+        (0.35..=0.65).contains(&(changed / many as f64)).then_some(changed)
+    }
+
+    /// What was found in the frames, in words and in the order it stands in them: the button, counters, checksums, and a long
+    /// part that changes as random bits do. And what says beyond doubt that it is a remote, where something does.
+    pub fn found(&self) -> (Vec<String>, Option<&'static str>) {
+        let bits = |first: usize, last: usize| if first == last { format!("bit {}", first + 1) } else { format!("bits {} to {}", first + 1, last + 1) };
+        let (mut out, mut sure): (Vec<(usize, String)>, Option<&'static str>) = (Vec::new(), None);
+        for f in &self.columns.fields {
+            let (first, last) = (f.start, f.start + f.len - 1);
+            match f.class {
+                Class::Group { sure: is } => {
+                    out.push((first, format!("{} in {}", if is { "the button" } else { "what seems to be the button" }, bits(first, last))));
+                    sure = sure.or(is.then_some("its bits follow the button that is pressed"));
+                }
+                Class::Counter(n) => {
+                    let is = self.columns.counters.get(n).is_some_and(|c| c.sure);
+                    out.push((first, format!("{} in {}", if is { "a counter" } else { "what seems to be a counter" }, bits(first, last))));
+                    sure = sure.or(is.then_some("it counts from press to press"));
+                }
+                Class::Varies if self.random(first, last).is_some() && self.protocol.is_none() => out.push((first, format!("{} that change as random ones do, most likely encrypted", bits(first, last)))),
+                _ => {}
+            }
+        }
+        out.extend(self.checks.iter().map(|k| (k.check.at, format!("a {} in {} that holds in {}", k.check.name(), bits(k.check.at, k.check.at + k.check.bits - 1), k.often()))));
+        out.sort_by_key(|f| f.0);
+        // A checksum that holds in every press says the most.
+        if self.checks.iter().any(|k| k.holds == k.of && k.of > 1) {
+            sure = Some("a checksum holds in every press of it");
+        }
+        (out.into_iter().map(|f| f.1).collect(), sure)
     }
 
     /// Give the picked columns a name; a field that lies under them makes way.
@@ -592,7 +641,8 @@ fn text(place: Option<Bit>) -> char {
 
 /// Bits as people read them: up to 16 of them as they are, whole digits and longer ones in hex.
 pub fn written(bits: &[bool]) -> String {
-    if bits.len() <= 4 || bits.len() <= 16 && !bits.len().is_multiple_of(4) {
+    // (A few bits are read best one by one; from nine on, as a number: a counter of 11 bits is 3FA.)
+    if bits.len() <= 4 || bits.len() <= 8 && !bits.len().is_multiple_of(4) {
         return bits.iter().map(|b| if *b { '1' } else { '0' }).collect();
     }
     let lead = bits.len() % 4;
@@ -612,6 +662,7 @@ mod tests {
         assert_eq!(written(&bits("1010")), "1010");
         assert_eq!(written(&bits("10101111")), "AF");
         assert_eq!(written(&bits("1010111")), "1010111");
+        assert_eq!(written(&bits("01111111010")), "3FA");
         assert_eq!(written(&bits("110101111000011110000")), "1AF0F0");
     }
 }

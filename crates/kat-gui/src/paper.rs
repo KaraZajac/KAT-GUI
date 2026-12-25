@@ -337,10 +337,11 @@ impl Order {
                 let car = Some(car.title()).filter(|c| !c.is_empty());
                 story::of_press(rec, press, car.as_deref(), None, &|i| named.get(&i).cloned())
             }
-            _ => story::of_unread(None, of.len()),
+            _ => story::of_unread(None, of.len(), Some(&b.found())),
         };
         // (What can be done with it is for who has the program in front.)
-        for (_, words) in told.iter().take(if f.is_some() { 2 } else { 1 }) {
+        let said = told.iter().enumerate().filter(|(i, (title, _))| if f.is_some() { *i < 2 } else { ["What it is", "What Bits found"].contains(title) });
+        for (_, (_, words)) in said {
             writeln!(out, "<p>{}</p>", esc(words)).ok();
         }
         let us = |v: f64| format!("{v:.1} µs");

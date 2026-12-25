@@ -104,6 +104,43 @@ pub fn parse(text: &str) -> Result<Vec<String>, String> {
     Ok(all.into_iter().flat_map(|(name, n, _)| std::iter::repeat_n(name, n)).collect())
 }
 
+/// A word that names a button, with how often it was pressed glued to it or not: `lock`, `u3`, `rs2`.
+pub fn is_button(word: &str) -> bool {
+    let word = word.to_lowercase();
+    let word = word.trim_end_matches(|c: char| c.is_ascii_digit());
+    WORDS.iter().any(|(w, _)| *w == word)
+}
+
+/// What a file's name says was pressed, as the library names its recordings: the words at the end of it, behind the car
+/// (`2016_ford_escape_rs2_l2_u2_t2_p2`, `2019_honda_civic_ex_lock_x3_unlock_x2`) and before what says how it was recorded
+/// (`…_433920000Hz_2000000sps_rx433920000Hz`). None where the name ends in no button.
+pub fn of_file(name: &str) -> Option<String> {
+    let stem = std::path::Path::new(name).file_stem()?.to_str()?.to_lowercase();
+    let mut tokens: Vec<&str> = stem.split(['_', '-', ' ', '.', ',']).filter(|t| !t.is_empty()).collect();
+    let digits = |t: &str| !t.is_empty() && t.chars().all(|c| c.is_ascii_digit());
+    // How it was recorded, and when: 433920000Hz, 2000000sps, rx433920000Hz, 20261224, 213000.
+    let how = |t: &str| {
+        let t = t.strip_prefix("rx").unwrap_or(t);
+        ["hz", "sps"].iter().any(|u| t.strip_suffix(u).is_some_and(digits)) || t.len() >= 6 && digits(t)
+    };
+    while tokens.last().is_some_and(|t| how(t)) {
+        tokens.pop();
+    }
+    let button = |t: &str| {
+        let word = t.trim_end_matches(|c: char| c.is_ascii_digit());
+        WORDS.iter().any(|(w, _)| *w == word)
+    };
+    let times = |t: &str| t.strip_prefix('x').is_some_and(digits);
+    let begin = tokens.iter().rposition(|t| !button(t) && !times(t)).map_or(0, |i| i + 1);
+    // "x5" with no button before it is part of the car's name (a BMW X5).
+    let tail: Vec<&str> = tokens[begin..].iter().copied().skip_while(|t| times(t)).collect();
+    if !tail.iter().any(|t| button(t)) {
+        return None;
+    }
+    let text = tail.join(" ");
+    parse(&text).ok().map(|_| text)
+}
+
 /// The names as they were pressed, those that are alike in a row together: "Unlock 3 times, Lock".
 pub fn written(names: &[String]) -> String {
     let mut runs: Vec<(&str, usize)> = Vec::new();
@@ -134,6 +171,12 @@ pub enum Done {
 impl Naming {
     pub fn new(from: usize, all: usize) -> Self {
         Self { from, left: all.saturating_sub(from), text: String::new() }
+    }
+
+    /// With this written in it already: what the file's name says.
+    pub fn written_in(mut self, text: String) -> Self {
+        self.text = text;
+        self
     }
 
     /// Show it. None: it stays open.
@@ -226,5 +269,26 @@ mod tests {
         }
         // Letters of any language stay whole.
         assert_eq!(read("öffnen 2"), "Öffnen twice");
+    }
+
+    /// The buttons at the end of a recording's name, as the library and a key recorded button by button name them.
+    #[test]
+    fn buttons_in_a_files_name() {
+        let says = |name: &str| of_file(name).map(|t| read(&t));
+        for (name, buttons) in [
+            ("2016_ford_escape_rs2_l2_u2_t2_p2.sub", Some("Remote start twice, Lock twice, Unlock twice, Trunk twice, Panic twice")),
+            ("2019_honda_civic_ex_lock_x3_unlock_x2.sub", Some("Lock 3 times, Unlock twice")),
+            ("2017_ford_c_max_l10_u4.sub", Some("Lock 10 times, Unlock 4 times")),
+            ("2024_honda_crv_l2_u2_rs_t_p.sub", Some("Lock twice, Unlock twice, Remote start, Trunk, Panic")),
+            ("2016_subaru_brz_key1_l3_u3_t3_433670000Hz_2000000sps_rx433920000Hz.cs8", Some("Lock 3 times, Unlock 3 times, Trunk 3 times")),
+            ("2008_vauxhall_zafira_sri_unlock.sub", Some("Unlock")),
+            ("2008_bmw_x5_lock.sub", Some("Lock")),
+            ("honda_313_lock_long_20.sub", None),
+            ("kat_433670000Hz_2000000sps_rx433920000Hz_20261224-213000.cs8", None),
+            ("came_raw.sub", None),
+            ("live_20261224-193602-1.sub", None),
+        ] {
+            assert_eq!(says(name).as_deref(), buttons, "{name}");
+        }
     }
 }

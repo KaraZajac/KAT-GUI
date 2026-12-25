@@ -49,6 +49,12 @@ impl Keeping {
         let said = |s: &Option<String>| s.clone().unwrap_or_default();
         let own = Car { year: said(&capture.year), make: said(&capture.make), model: said(&capture.model), region: said(&capture.region) };
         let mut car = known.map(|r| r.car.clone()).filter(|c| !c.is_empty()).unwrap_or(own);
+        // What the recording's name says, as the library names its files.
+        if car.is_empty() {
+            if let Some((year, make, model)) = crate::cars::of_file(&plain) {
+                car = Car { year: year.map_or(String::new(), |y| y.to_string()), make, model, region: String::new() };
+            }
+        }
         // A car's protocol that only one make has says which.
         let of_a_car = capture.protocol.as_deref().and_then(protocol_info).filter(|i| i.category == Category::Vehicle && !i.make.contains('/'));
         if let Some(info) = of_a_car.filter(|_| car.make.is_empty()) {
@@ -57,6 +63,12 @@ impl Keeping {
         let notes = known.map_or(String::new(), |r| r.note.trim().to_string());
         let title = button.clone().map_or("this signal".to_string(), |b| format!("this press of {b}"));
         Self { remote, title, plain, format: 0, name: None, button: button.unwrap_or_default(), car, notes, capture, hint: None }
+    }
+
+    /// The car as it is filled in.
+    #[cfg(test)]
+    pub fn car_title(&self) -> String {
+        self.car.title()
     }
 
     /// The car and the button where they are known, as KAT names its files.

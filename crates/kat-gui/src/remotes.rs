@@ -583,6 +583,8 @@ fn about(ui: &mut Ui, library: &mut Library, i: usize, codes: &Codes, p: &Palett
     }
     ui.add_space(8.0);
     ui.label(RichText::new("Car").font(bold(14.0)));
+    // What the name of one of its recordings says, as the library names its files, while nothing has been said.
+    let named = r.car.is_empty().then(|| r.sources.iter().find_map(|s| s.path.file_name()?.to_str().and_then(crate::cars::of_file))).flatten();
     let (mut car, key) = (r.car.clone(), r.key());
     ui.scope(|ui| {
         ui.spacing_mut().item_spacing.y = 4.0;
@@ -590,6 +592,17 @@ fn about(ui: &mut Ui, library: &mut Library, i: usize, codes: &Codes, p: &Palett
             library.edit(i, |r| r.car = car.clone());
         }
     });
+    if let Some((year, make, model)) = named.filter(|_| car.is_empty()) {
+        let year = year.map_or(String::new(), |y| y.to_string());
+        let title = [year.as_str(), &make, &model].iter().filter(|w| !w.is_empty()).copied().collect::<Vec<_>>().join(" ");
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new(format!("Its recording's name says: {title}.")).color(p.subtext));
+            if ui.button("Take it").on_hover_text("Fill in the car from the name of its recording").clicked() {
+                let car = library::Car { year, make, model, region: String::new() };
+                library.edit(i, |r| r.car = car);
+            }
+        });
+    }
     match car.weaknesses() {
         None => {
             ui.add(egui::Label::new(RichText::new("Enter year, make and model, and the weaknesses that were published of it are listed here.").color(p.subtext)).wrap());

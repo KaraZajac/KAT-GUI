@@ -399,9 +399,71 @@ fn page(ui: &mut Ui, car: &Car, year: Option<u16>, all: &[Entry], library: &Libr
     ui.add_space(16.0);
 }
 
+/// The car a recording's name says it is of, as the library names its files: year, make and model first
+/// (`2016_ford_escape_rs2_l2_u2_t2_p2.sub`, `2016_subaru_brz_key1_l3.sub`). The make is one KAT knows of; the model one of its
+/// models, where the name has one. None where the name names no make after its year.
+pub fn of_file(name: &str) -> Option<(Option<u16>, String, String)> {
+    let stem = std::path::Path::new(name).file_stem()?.to_str()?;
+    let words: Vec<&str> = stem.split(['_', ' ', '-']).filter(|w| !w.is_empty()).collect();
+    let year = |w: &&str| w.parse::<u16>().ok().filter(|y| (1980..2100).contains(y));
+    // A year first, and a second one where it is a span of years (2016_2025).
+    let first = words.first().and_then(year);
+    let rest = &words[usize::from(first.is_some())..];
+    let rest = &rest[usize::from(first.is_some() && rest.first().and_then(year).is_some())..];
+    // What the library writes otherwise.
+    const ALSO: [(&str, &str); 5] = [("vw", "Volkswagen"), ("mercedes", "Mercedes-Benz"), ("benz", "Mercedes-Benz"), ("chevy", "Chevrolet"), ("alfa", "Alfa Romeo")];
+    let make_of = |n: usize| {
+        let joined = squeezed(&rest[..n].join(""));
+        let own = data().elsewhere.keys().find(|m| squeezed(m) == joined).cloned();
+        own.or_else(|| ALSO.iter().find(|(word, _)| n == 1 && *word == joined).map(|(_, m)| m.to_string()).filter(|m| data().elsewhere.contains_key(m)))
+    };
+    let (make, used) = (1..=rest.len().min(3)).rev().find_map(|n| make_of(n).map(|m| (m, n)))?;
+    let rest = &rest[used..];
+    let models = models(&make);
+    let model = (1..=rest.len().min(3)).rev().find_map(|n| {
+        let joined = squeezed(&rest[..n].join(""));
+        models.iter().find(|m| squeezed(m) == joined).map(|m| m.to_string())
+    });
+    // A model of which KAT knows no key: in a name that begins with the year, the word behind the make, as it is written. (Not
+    // what says what was pressed, or which key it is.)
+    let written = || {
+        let w = rest.first().filter(|w| first.is_some() && w.len() > 1 && !crate::naming::is_button(w))?;
+        let key = w.strip_prefix("key").is_some_and(|n| n.chars().all(|c| c.is_ascii_digit()));
+        (!key && w.chars().all(char::is_alphanumeric) && !w.chars().all(|c| c.is_ascii_digit())).then(|| {
+            let mut c = w.chars();
+            c.next().map_or(String::new(), |f| f.to_uppercase().chain(c).collect())
+        })
+    };
+    Some((first, make, model.or_else(written).unwrap_or_default()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The year, make and model at the start of a recording's name.
+    #[test]
+    fn the_car_in_a_files_name() {
+        let car = |name: &str| of_file(name).map(|(y, make, model)| format!("{} {make} {model}", y.map_or(String::new(), |y| y.to_string())).trim().to_string());
+        for (name, says) in [
+            ("2016_ford_escape_rs2_l2_u2_t2_p2.sub", Some("2016 Ford Escape")),
+            ("2016_subaru_brz_key1_l3_u3_t3.sub", Some("2016 Subaru BRZ")),
+            ("2017_ford_c_max_l10_u4.sub", Some("2017 Ford C-Max")),
+            ("2019_honda_civic_ex_lock_x3_unlock_x2.sub", Some("2019 Honda Civic")),
+            ("2017_jaguar_xj_key1_lock.sub", Some("2017 Jaguar XJ")),
+            ("2008_vauxhall_zafira_sri_unlock.sub", Some("2008 Vauxhall Zafira")),
+            ("2026_vw_amarok_lock.sub", Some("2026 Volkswagen Amarok")),
+            ("2013_mercedes_vito_unlock_01.sub", Some("2013 Mercedes-Benz Vito")),
+            ("2015_fiat_lock.sub", Some("2015 Fiat")),
+            ("2015_fiat_key2_lock.sub", Some("2015 Fiat")),
+            ("2016_2025_land_rover_defender_lock.sub", Some("2016 Land Rover Defender")),
+            ("fiat_type_0_n2.sub", Some("Fiat")),
+            ("came_raw.sub", None),
+            ("kat_433670000Hz_2000000sps_rx433920000Hz_20261224-213000.cs8", None),
+        ] {
+            assert_eq!(car(name).as_deref(), says, "{name}");
+        }
+    }
     use kat_core::protocols::protocol_info;
 
     fn car(make: &str, model: &str) -> Car {

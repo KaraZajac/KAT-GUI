@@ -258,7 +258,7 @@ fn lanes(ui: &mut Ui, doc: &mut Doc, p: &Palette) {
         }
     }
     wave::draw(&draw, &doc.rec, &view, trace, p.mauve, 1.8);
-    let more = on_the_bench(ui, &draw, doc, p, &view, body, &decoded, [shown[0].2, shown[1].2, shown[2].2]);
+    let more = on_the_bench(ui, &draw, doc, p, &view, body, &decoded, [shown[0].2, shown[1].2, shown[2].2, shown[3].2]);
     decoded_lanes(&draw, doc, p, &view, body, &[decoded[0], decoded[1], decoded[3]], [shown[0].2, shown[1].2, shown[3].2], &more);
     if let (Some((a, more)), Some(b)) = (next, below) {
         let shifted = View { start: view.start + b.later, width: view.width };
@@ -364,10 +364,10 @@ fn decoded_lanes(draw: &egui::Painter, doc: &mut Doc, p: &Palette, view: &View, 
 
 /// What the bits are, as the screen Bits has them: the fields with a name, the checksums and whether they hold, and what the
 /// others do from press to press. For a signal that no decoder reads as well. And the bits that were sent beside those the
-/// decoder reads, quiet, in the lanes `rects` of the bits, the bytes and the fields. How many are behind each frame, by when
-/// that ends (µs).
+/// decoder reads, quiet, in the lanes `rects` of the bits, the bytes and the fields; and in that of the frame, what no decoder
+/// reads. How many are behind each frame, by when that ends (µs).
 #[allow(clippy::too_many_arguments)]
-fn on_the_bench(ui: &Ui, draw: &egui::Painter, doc: &mut Doc, p: &Palette, view: &View, body: Rect, rects: &[Rect], on: [bool; 3]) -> Vec<(f64, usize)> {
+fn on_the_bench(ui: &Ui, draw: &egui::Painter, doc: &mut Doc, p: &Palette, view: &View, body: Rect, rects: &[Rect], on: [bool; 4]) -> Vec<(f64, usize)> {
     let mut more = Vec::new();
     let Some(topic) = doc.topic(ui.ctx()) else { return more };
     let Some(taken) = doc.take_bench(ui.ctx(), topic) else { return more };
@@ -393,6 +393,11 @@ fn on_the_bench(ui: &Ui, draw: &egui::Painter, doc: &mut Doc, p: &Palette, view:
         let known = b.table.rows[row].known();
         if let Some(o) = own.filter(|o| o.last + 1 < bits.len()) {
             more.push((bits[o.last].1, bits.len() - 1 - o.last));
+        }
+        // What no decoder reads is a frame of all the bits it has.
+        if let (true, None, Some(lane), Some(a), Some(z)) = (on[3], &own, rects.get(3), bits.first(), bits.last()) {
+            let r = at(*lane, a.0, z.1).shrink2(egui::vec2(0.75, 0.0));
+            cell(draw, p, r, p.teal, &format!("Not read, {} bits", bits.len()), bold(13.0));
         }
         let (before, behind) = own.map_or((0..0, 0..bits.len()), |o| (0..o.first, o.last + 1..bits.len()));
         if on[0] {
@@ -639,6 +644,7 @@ fn which_button(ui: &mut Ui, doc: &mut Doc, p: &Palette, part: &Part, go: &mut O
     ui.add_space(6.0);
     let given = doc.given(part).map(str::to_string);
     ui.label(RichText::new("Which button was it?").font(bold(14.0)));
+    told_by_the_name(ui, doc, p);
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
         ui.spacing_mut().button_padding.x = 9.0;
@@ -654,6 +660,31 @@ fn which_button(ui: &mut Ui, doc: &mut Doc, p: &Palette, part: &Part, go: &mut O
             *go = Some(Go::Name(place));
         }
     });
+}
+
+/// What the file's name says was pressed, as the library names its recordings: once nothing has been named, all of it at once.
+fn told_by_the_name(ui: &mut Ui, doc: &mut Doc, p: &Palette) {
+    let file = doc.rec.path.file_name().and_then(|n| n.to_str()).unwrap_or_default().to_string();
+    let (Some(names), Some(all)) = (naming::of_file(&file).and_then(|t| naming::parse(&t).ok()), doc.parts(ui.ctx())) else { return };
+    if !doc.notes.buttons.is_empty() {
+        return;
+    }
+    let read: Vec<usize> = (0..all.len()).filter(|&i| all[i].press.is_some()).collect();
+    // Every part, or the presses a decoder reads: whichever there are as many of.
+    let which: Option<Vec<usize>> = if names.len() == all.len() { Some((0..all.len()).collect()) } else if names.len() == read.len() { Some(read) } else { None };
+    ui.add(egui::Label::new(RichText::new(format!("Its name says: {}.", naming::written(&names))).color(p.subtext)).wrap());
+    match which {
+        Some(which) => {
+            if ui.button("Name them so").on_hover_text("Each press gets its name from the file's, in the order they were sent").clicked() {
+                let named: Vec<(usize, String)> = which.into_iter().zip(names).collect();
+                doc.name_these(&named);
+            }
+        }
+        None => {
+            let here = if all.len() == 1 { "1 press".to_string() } else { format!("{} presses", all.len()) };
+            ui.add(egui::Label::new(RichText::new(format!("Those are {}, and it has {here}: name them one by one.", if names.len() == 1 { "1 press".to_string() } else { format!("{} presses", names.len()) })).color(p.subtext)).wrap());
+        }
+    }
 }
 
 /// What a decoder reads in a press, a line each.
