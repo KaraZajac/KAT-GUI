@@ -411,13 +411,13 @@ pub fn show(ui: &mut Ui, draft: &mut Draft, fields: &[(Field, Option<Color32>)],
     }
     // The bits.
     let lit = theme::mix(p.blue, p.base, 0.42);
-    for i in 0..n {
+    for (i, &bit) in draft.bits.iter().enumerate().take(n) {
         let r = at.of(i);
         let response = ui.interact(r, area.id.with(("bit", i)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
-        let value = draft.bits[i].map_or("no bit".to_string(), |b| u8::from(b).to_string());
+        let value = bit.map_or("no bit".to_string(), |b| u8::from(b).to_string());
         response.widget_info(|| WidgetInfo::labeled(egui::Role::Button, true, format!("Bit {}: {value}", i + 1)));
-        let fill = match (draft.bits[i], new(i)) {
-            (_, true) => theme::mix(p.peach, p.base, if draft.bits[i] == Some(true) { 0.62 } else { 0.3 }),
+        let fill = match (bit, new(i)) {
+            (_, true) => theme::mix(p.peach, p.base, if bit == Some(true) { 0.62 } else { 0.3 }),
             (Some(true), _) => lit,
             (Some(false), _) => p.base,
             (None, _) => p.surface0,
@@ -427,7 +427,7 @@ pub fn show(ui: &mut Ui, draft: &mut Draft, fields: &[(Field, Option<Color32>)],
         if response.hovered() {
             painter.rect_stroke(r, 2.0, Stroke::new(1.0, p.text), StrokeKind::Inside);
         }
-        let text = draft.bits[i].map_or("·", |b| if b { "1" } else { "0" });
+        let text = bit.map_or("·", |b| if b { "1" } else { "0" });
         painter.text(r.center(), Align2::CENTER_CENTER, text, if new(i) { mono_bold(13.0) } else { mono(12.5) }, p.text);
         if response.clicked() {
             wish = Some(Wish::Flip(i));

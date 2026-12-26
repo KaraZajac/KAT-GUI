@@ -579,7 +579,7 @@ pub mod tests {
             "4 presses, with 3 different buttons.", "Counter 01A4", ">Remote 0123456<", "The checksum is right in all 4 presses.", "<td class=\"m\">01A7</td>", "F0 1A 40 12 34 56 1C", "<td>Boot</td>",
             "&lt;script&gt;alert(1)&lt;/script&gt; &amp; &quot;mine&quot;<br>Second line", "CVE-2022-27254", "PULSE WIDTHS",
         ] {
-            assert!(html.contains(part), "{part:?} is missing in\n{}", &html[html.find("<h1>").unwrap()..].chars().take(6_000).collect::<String>());
+            assert!(html.contains(part), "{part:?} is missing in\n{}", html[html.find("<h1>").unwrap()..].chars().take(6_000).collect::<String>());
         }
         assert!(!html.contains(&*std::env::temp_dir().to_string_lossy()) && !html.contains("What you can do"));
         assert!(html.len() < 200_000, "{} bytes", html.len());

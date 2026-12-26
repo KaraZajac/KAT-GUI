@@ -153,7 +153,7 @@ impl Codes {
         let on = rec.press_frame(n)?;
         let (protocol, number) = (&on.protocol, on.remote());
         // Of a frame that names no remote a later one can be another's: only the press itself is sure.
-        let recorded = if number.is_some() { newest(rec, n) } else { Some(n).filter(|_| is_good(rec, on)) };
+        let recorded = if number.is_some() { newest(rec, n) } else { is_good(rec, on).then_some(n) };
         let recorded = recorded.and_then(|i| Some((i, rec.press_frame(i)?)));
         let remote = library::key(protocol, number.as_deref(), id);
         let kept = self.last(&remote).filter(|c| c.protocol == *protocol).filter(|c| {

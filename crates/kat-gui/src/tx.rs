@@ -203,7 +203,7 @@ pub fn build(o: &Order, want: Want) -> Result<Built, String> {
     let clock = if o.recorded.is_empty() { None } else { registry.get(protocol).and_then(|p| p.tx_clock(&from, o.recorded)) };
     let native = !gate_buttons::tx_buttons(protocol, &from).is_empty();
     // A car command (only when the remote is sent those, not its own native buttons).
-    let command = if let Want::Button(b) = want { Some(b).filter(|_| !native) } else { None };
+    let command = if let Want::Button(b) = want { (!native).then_some(b) } else { None };
     let nothing = || format!("{protocol}: the encoder made no frame for this capture.");
     let (upload, sent) = match want {
         Want::Button(b) => attempt(&mut registry, o, &from, if native { How::Native(b) } else { How::Command(b) }, clock).ok_or_else(nothing)?,

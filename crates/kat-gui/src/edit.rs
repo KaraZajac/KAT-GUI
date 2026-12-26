@@ -1279,7 +1279,7 @@ fn send_code(a: &Attempt, radio: &mut Radio, base: &Base, rolls: bool, want: tx:
         protocol: &enc.protocol,
         // Two remotes with a fixed code each can look like one here: it is the press on screen that is sent.
         from: if rolls { &base.signal } else { &enc.shown },
-        like: Some(&enc.shown).filter(|_| !enc.is_release),
+        like: (!enc.is_release).then_some(&enc.shown),
         recorded: &enc.clock,
         repeat: enc.repeat,
     };
