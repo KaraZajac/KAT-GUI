@@ -5,7 +5,7 @@ All notable changes to KAT-GUI are documented here.
 ## [2.3.0] - 2026-12-25
 
 A key can be recorded button by button; Bits says what it finds in a signal no decoder reads, an encrypted part too;
-the names of recordings give their buttons and car; and a small window has room for Bits and the guided recording.
+the names of recordings give their buttons and car; and Bits has room in a small window.
 
 ### Added
 
@@ -32,8 +32,6 @@ the names of recordings give their buttons and car; and a small window has room 
 - Waveform's Frame lane shows a signal that no decoder reads too: "Not read, 49 bits".
 - In a small window, Bits keeps its five setting boxes in one row that is scrolled sideways, so that the bits below get the
   room; before, they took two rows and left the bits about one. The line codes stay on one line each.
-- What a key recorded button by button is to be, is said in a window of its own, which fits a small window too; while it
-  asks for presses, and once it is saved, what can be done stands right under what it says.
 - A row of bits on Waveform has digits in every cell or in none: where a 0 is too narrow for one, they are smaller for all.
 
 ## [2.2.0] - 2026-12-24
