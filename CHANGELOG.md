@@ -2,7 +2,10 @@
 
 All notable changes to KAT-GUI are documented here.
 
-## [Unreleased]
+## [2.3.0] - 2026-12-25
+
+A key can be recorded button by button; Bits says what it finds in a signal no decoder reads, an encrypted part too;
+the names of recordings give their buttons and car; and a small window has room for Bits and the guided recording.
 
 ### Added
 
