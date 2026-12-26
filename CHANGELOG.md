@@ -2,6 +2,23 @@
 
 All notable changes to KAT-GUI are documented here.
 
+## [2.5.0] - 2026-12-26
+
+The key of a 2019 Hyundai Ioniq is read (kat-core 2.5.0), and KAT-GUI finds and installs its updates where GitHub's API
+refuses.
+
+### Added
+
+- **The key of a 2019 Hyundai Ioniq is read** (Europe, 433.92 MHz, 2-FSK), by Kia Mobis: the counter, the button and whether the
+  check holds; decode only. The presses came from sdebby, through the
+  [FOB Research Library](https://github.com/KaraZajac/FOB_Research_Library).
+
+### Fixed
+
+- Kia Mobis finds presses it missed: a Kia Niro's and a Kia Sportage's recording give all ten.
+- **The check for a new version, and the update, work where GitHub's API refuses**, as it does once 60 questions an hour have
+  come from one address: in an office, on a mobile network. KAT-GUI then asks GitHub's website.
+
 ## [2.4.0] - 2026-12-26
 
 KAT-GUI is as in 2.3.1, and so are its decoders (kat-core 2.4.0): KAT, KAT-GUI, KAT Mobile and kat-core keep one version
